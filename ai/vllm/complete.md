@@ -114,10 +114,15 @@ result = ([{...}], [{...}])
 - engine_client: EngineClient
 - /home/neo/workspace/vllm/vllm/v1/engine/async_llm.py
 - AsyncLLM.generate
-- - AsyncLLM.add_request
+- - AsyncLLM.add_request：返回RequestOutputCollector
   - self.input_processor.process_inputs: InputProcessor： 负责将请求转换为EngineCoreRequest
   - - /home/neo/workspace/vllm/vllm/v1/engine/input_processor.py
-  - 
+  - _run_output_handler()启动输出处理循环
+  - - AsyncMPClient.get_output_async: 从outputs_queue一个asyncio.Queue中提取数据
+    - OutputProcessor：对输出请求进行处理；检测停止词；将EngineCoreOutput转换为上层输出
+    - - RequestOutputCollector：每个请求一个的输出收集器，会注入到OutputProcessor的req_state的中：self.request_states[request_id] = req_state
+    - OutputProcessor.process_outputs：会使用req_state.queue.put(request_output)，将返回放入RequestOutputCollector
+- - 循环调用RequestOutputCollector.get 获取输出
 ```
 generator = self.engine_client.generate(
                     engine_input,
