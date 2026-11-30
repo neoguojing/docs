@@ -157,4 +157,33 @@ await add_request() ──(建流/处理输入/注册Detokenizer/发往EngineCor
   │
   ▼  (finally)
 若 q 非空 ──▶ q.close()
+
+add_request(...)
+  │
+  ├─ [旁路] 引擎/参数/n>1 校验；AsyncGenerator 走 _add_streaming_input_request()
+  │
+  ▼
+1. 构造 EngineCoreRequest
+     ├─ EngineInput (dict) ──▶ input_processor.process_inputs(...)
+     └─ Raw prompt        ──▶ await input_processor.process_inputs_async(...)
+  │
+  ▼
+2. 准备上下文
+     回填 reasoning_* ──▶ input_processor.assign_request_id()
+     ──▶ _run_output_handler() ──▶ RequestOutputCollector(...)
+  │
+  ▼
+3. 请求分发
+     ├─ 单请求 (pooling 或 n==1) ──▶ await _add_request(request, ..., None, 0, queue)
+     └─ 多样本 (n>1)            ──▶ ParentRequest.get_child_info(idx) 循环调用 await _add_request(child_request, ..., parent_request, idx, queue)
+  │
+  ▼
+4. 落地提交（_add_request 主干）
+     output_processor.add_request(...)  [同步，防竞态]
+       │
+       ▼
+     await engine_core.add_request_async(req)  [跨进程投递]
+  │
+  ▼
+返回 queue
 ```
