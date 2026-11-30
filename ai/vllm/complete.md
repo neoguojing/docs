@@ -120,8 +120,11 @@ result = ([{...}], [{...}])
   - _run_output_handler()启动输出处理循环
   - - AsyncMPClient.get_output_async: 从outputs_queue一个asyncio.Queue中提取数据
     - OutputProcessor：对输出请求进行处理；检测停止词；将EngineCoreOutput转换为上层输出
-    - - RequestOutputCollector：每个请求一个的输出收集器，会注入到OutputProcessor的req_state的中：self.request_states[request_id] = req_state
+  - - RequestOutputCollector：每个请求一个的输出收集器，会注入到OutputProcessor的req_state的中
     - OutputProcessor.process_outputs：会使用req_state.queue.put(request_output)，将返回放入RequestOutputCollector
+- - AsyncLLM._add_request:
+  - - output_processor.add_request: ：self.request_states[request_id] = req_state ,更新req_state
+    - AsyncMPClient.add_request_async
 - - 循环调用RequestOutputCollector.get 获取输出
 ```
 generator = self.engine_client.generate(
