@@ -24,3 +24,137 @@ assert len(generators) == 1 ──▶ 拿唯一 result_generator
   ├─ stream=True  ──▶ return chat_completion_stream_generator()
   └─ stream=False ──▶ await chat_completion_full_generator()
 ```
+- engine_inputs = list[TokensInput]
+- render_chat流程，主要将输入转换为token
+```
+class TokensInput(_InputOptions):
+    """Represents token-based input to the engine."""
+
+    type: Literal["token"]
+    """The type of input."""
+
+    prompt_token_ids: list[int]
+    """The token IDs of the prompt."""
+
+    prompt: NotRequired[str]
+    """The prompt text corresponding to the token IDs, if available."""
+
+    prompt_token_offsets: NotRequired[list[tuple[int, int]] | None]
+    """Char-level (start, end) offsets per token, propagated from the
+    renderer's TokensPrompt when offsets were computed."""
+
+    assistant_tokens_mask: NotRequired[list[int] | None]
+    """Per-token 0/1 mask marking assistant-generated tokens.
+    Populated when ``return_assistant_tokens_mask=True`` is set on the
+    render request and the chat template supports ``{% generation %}``."""
+
+ChatCompletionRequest
+  │
+  ▼
+Mistral 兼容处理 ──▶ 校验 tool_choice ──▶ 生成 tool_dicts
+  │
+  ├─ use_harmony=False ──▶ validate_chat_template() ──▶ preprocess_chat()
+  │
+  └─ use_harmony=True  ──▶ parser.adjust_request()（若存在）
+                                │
+                                ▼
+                         _make_request_with_harmony()
+                                │
+                 _reused_prompt_token_ids() 有值 ?
+                  ├── 是 ──▶ tokens_input(reuse_ids) ──▶ 返回 ([], [engine_input])
+                  └── 否 ──▶ maybe_serialize_tool_calls()
+                                │
+                                ▼
+                         extract_instructions_from_messages()
+                                │
+                                ▼
+                         assert 无 browsing/code_interpreter
+                         reasoning_effort == "none" ? ──(是)──▶ raise VLLMValidationError
+                                │ (否)
+                                ▼
+                         build_harmony_preamble() ──▶ 追加至 messages
+                                │
+                                ▼
+                         parse_chat_inputs_to_harmony_messages() ──▶ 追加至 messages
+                                │
+                                ▼
+                         render_for_completion(messages) ──▶ prompt_token_ids
+                                │
+                                ▼
+                         tokens_input(prompt_token_ids) ──▶ 返回 (messages, [engine_input])
+
+conversation = [{'role': 'user', 'content': [...]}],
+engine_inputs = [{'type': 'token', 'prompt_token_ids': [...], 'prompt': '<bos><|turn>user\n请用一句话介绍什么是大语言模型。<turn|>\n<|turn>model\n<|channel>thought\n<channel|>', 'arrival_time': 1796049071.4201205}],
+result = ([{...}], [{...}])
+```
+- get_max_token
+```
+【输入长度】
+  原始输入长度
+     │
+     ├─ 无 truncate_prompt_tokens ─────────▶ 实际输入 = 原始输入
+     ├─ truncate_prompt_tokens = -1 ───────▶ 实际输入 = min(原始输入, 模型总上限)
+     └─ truncate_prompt_tokens = N(>0) ───▶ 实际输入 = min(原始输入, N)
+     │
+     ▼
+  实际输入 > 模型总上限 ? ──(是)──▶ 报错退出
+     │ (否)
+     ▼
+【四个输出上限候选】
+  1. 窗口剩余空间  = 模型总上限 - 实际输入
+  2. 请求/默认上限 = 请求 max_tokens ?? 默认 max_tokens ?? 无
+  3. 管理员强制上限 = override_max_tokens ?? 无
+  4. 平台硬件上限  = 平台按实际输入算出的上限 ?? 无
+     │
+     ▼
+【最终结果】
+  在“有具体数值”的候选中取【最小值】（木桶最短板）
+```
+
+- engine_client: EngineClient
+- /home/neo/workspace/vllm/vllm/v1/engine/async_llm.py
+- AsyncLLM.generate
+- - AsyncLLM.add_request
+  - self.input_processor.process_inputs: InputProcessor： 负责将请求转换为EngineCoreRequest
+  - - /home/neo/workspace/vllm/vllm/v1/engine/input_processor.py
+  - 
+```
+generator = self.engine_client.generate(
+                    engine_input,
+                    sampling_params,
+                    sub_request_id,
+                    lora_request=lora_request,
+                    trace_headers=trace_headers,
+                    priority=self._get_priority(request, raw_request),
+                    data_parallel_rank=data_parallel_rank,
+                    session_id=session_id,
+                    reasoning_ended=reasoning_ended,
+                    reasoning_parser_kwargs={
+                        "chat_template_kwargs": self._engine_chat_template_kwargs(
+                            chat_template_kwargs
+                        ),
+                    }
+                    if parser is not None and parser.reasoning_parser is not None
+                    else None,
+                )
+
+调用 generate(...)
+  │
+  ▼
+await add_request() ──(建流/处理输入/注册Detokenizer/发往EngineCore)──▶ 拿到队列 q
+  │
+  ▼
+循环拉取 q（get_nowait() || await get()）
+  │
+  ├─ out is not STREAM_FINISHED ──▶ yield out 给调用方
+  │
+  ▼  (out.finished == True 正常结束，或中途抛异常)
+异常处理分支：
+  ├─ CancelledError / GeneratorExit / InputStreamError / Exception
+  │     └─▶ 若 q 非空：await abort(q.request_id, internal=True) -> 记日志 -> 抛出对应异常/EngineGenerateError
+  └─ EngineDeadError / VLLMClientError / GracefulHTTPError
+        └─▶ 记日志 -> 直接原样抛出
+  │
+  ▼  (finally)
+若 q 非空 ──▶ q.close()
+```
