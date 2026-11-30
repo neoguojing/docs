@@ -255,3 +255,31 @@ ModelRunner
 ```
 
 这里需要注意，以上是逻辑处理关系，不代表每个参数都会经过所有节点。具体参数会根据功能进入不同的处理路径。
+
+
+## engine core request
+`EngineCoreRequest` 是基于 `msgspec.Struct`（`array_like=True`、`omit_defaults=True`、`gc=False`）的轻量跨进程请求结构体，用于将预处理后的请求送入 `EngineCore`：
+
+| 参数名 | 类型与默认值 | 说明 |
+| --- | --- | --- |
+| `request_id` | `str` | 引擎内部使用的唯一请求标识。 |
+| `prompt_token_ids` | `list[int] | None` | 编码后的输入 Token ID 列表；纯嵌入或特殊复用路径下可为 `None`。 |
+| `mm_features` | `list[MultiModalFeatureSpec] | None` | 多模态特征规格列表（图像/音频等），纯文本请求为 `None`。 |
+| `sampling_params` | `SamplingParams | None` | 生成类任务的采样参数（温度、Top-P、`max_tokens` 等）；池化/嵌入任务可为 `None`。 |
+| `pooling_params` | `PoolingParams | None` | 池化/向量化任务的参数；常规生成任务通常为 `None`。 |
+| `arrival_time` | `float` | 请求到达时间戳，用于调度排队统计与优先级/公平性计算。 |
+| `lora_request` | `LoRARequest | None` | 绑定的 LoRA 适配器配置，未指定则为 `None`。 |
+| `cache_salt` | `str | None` | 前缀缓存（Prefix Cache）隔离/加盐标识，区分缓存命名空间。 |
+| `data_parallel_rank` | `int | None` | 目标数据并行（DP）Rank；为 `None` 时由路由或调度决定。 |
+| `prompt_embeds` | `torch.Tensor | None = None` | 预计算的输入嵌入张量，用于跳过常规文本嵌入层直接送入。 |
+| `prompt_is_token_ids` | `list[bool] | None = None` | 混合输入逐位掩码，`True` 走 `prompt_token_ids`，`False` 走 `prompt_embeds`；纯 Token/Embeds 为 `None`。 |
+| `client_index` | `int = 0` | 前端客户端索引，前端多实例扩容时确保输出路由回对应客户端。 |
+| `current_wave` | `int = 0` | DP 场景下的波次编号，规避请求发出早于上一波次结束通知的竞态。 |
+| `priority` | `int = 0` | 调度优先级，具体排序规则由调度器解析。 |
+| `trace_headers` | `Mapping[str, str] | None = None` | 链路追踪请求头，贯穿前后端与引擎的 Trace 上下文。 |
+| `resumable` | `bool = False` | 标记请求是否支持抢占/挂起后恢复执行。 |
+| `external_req_id` | `str | None = None` | 外部/用户侧请求 ID（常由 `InputProcessor.assign_request_id()` 复制），用于输出回显及按外部 ID `abort(..., internal=False)`。 |
+| `reasoning_ended` | `bool | None = None` | 推理/思考阶段是否已在输入或模板侧结束的状态提示。 |
+| `reasoning_parser_kwargs` | `dict[str, Any] | None = None` | 透传给推理内容解析器（如 `chat_template_kwargs` 等）的参数。 |
+| `abort_immediately` | `bool = False` | 为 `True` 时入队后立即中止并触发 `request_finished` 清理；常用于 P/D 分离中 D 节点拒绝 KV 传输准入时释放 P 侧 Prefill 显存块。 |
+| `session_id` | `str | None = None` | 会话标识，关联多轮或会话级上下文/状态。 |
