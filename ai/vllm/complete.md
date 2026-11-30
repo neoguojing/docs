@@ -125,6 +125,8 @@ result = ([{...}], [{...}])
 - - AsyncLLM._add_request:
   - - output_processor.add_request: ：self.request_states[request_id] = req_state ,更新req_state
     - AsyncMPClient.add_request_async
+    - - AsyncMPClient._send_input:使用zmqsocket发送消息；需要传入enginecore启动时注册的identity
+      - AsyncMPClient._ensure_output_queue_task:监听zmq socket，输出解码和处理后，放入outputs_queue
 - - 循环调用RequestOutputCollector.get 获取输出
 ```
 generator = self.engine_client.generate(
@@ -194,4 +196,76 @@ add_request(...)
   │
   ▼
 返回 queue
+
+              AsyncMPClient
+                    |
+          +---------+---------+
+          |                   |
+          v                   |
+     请求发送阶段              |
+          |                   |
+   add_request_async()        |
+          |                   |
+   request.client_index       |
+          |                   |
+   _send_input(ADD, request)  |
+          |                   |
+   encoder.encode(request)    |
+          |                   |
+   _send_input_message()      |
+          |                   |
+   input_socket               |
+   .send_multipart()          |
+          |                   |
+          v                   |
+      Engine Core             |
+          |                   |
+          | 产生输出            |
+          |                   |
+          v                   |
+     output_socket            |
+          |                   |
+          +-------------------+
+                    |
+                    v
+       _ensure_output_queue_task()
+                    |
+                    v
+       create_task(process_outputs_socket)
+                    |
+                    v
+             recv_multipart()
+                    |
+                    v
+             decoder.decode()
+                    |
+                    v
+             EngineCoreOutputs
+                    |
+             +------+------+
+             |             |
+             v             v
+       utility_output   普通输出
+             |             |
+       按 call_id 分类   output_handler
+             |             |
+       Utility 处理    outputs / stats
+             |             |
+             |             v
+             |       outputs_queue
+             |             |
+             |             v
+             |       上层输出分发
+             |             |
+             |             v
+             |    RequestOutputCollector
+             |             |
+             |             v
+             |       Async Generate
+             |             |
+             +-------------+
+                    |
+                    v
+                 返回结果
+
 ```
