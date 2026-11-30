@@ -7,7 +7,7 @@ vLLM 单机进程模型
 │   │   └── serve_http()
 │   │
 │   ├── AsyncLLM
-│   │   └── _run_output_handler()
+│   │   └── _run_output_handler() ：请求第一次进来是启动
 │   │       └── 异步输出处理
 │   │
 │   └── AsyncMPClient
