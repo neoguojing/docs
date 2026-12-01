@@ -1,19 +1,336 @@
 - EngineCore.add_request
 - - self.get_supported_tasks()
-- - self.scheduler.get_kv_connector()
-  - self.scheduler.get_ec_connector()
-  - self.scheduler.add_request(request)
+- - self.scheduler.get_kv_connector()： kvcache的分布式获取
+  - self.scheduler.get_ec_connector()：多摩太encoder数据的分布式获取
+  - self.scheduler.add_request(request) ：
+  - - 将新请求加入self.requests 以及self.waiting或者skipped_waiting（依据状态判定）
+    - 请求已经存在：则更新请求的状态：比如将状态从WAITING_FOR_STREAMING_REQ->WAITING；或者处理结束状态
+```
+add_request(request)
+    |
+    | request_id 已存在
+    v
+StreamingUpdate.from_request(request)
+    |
+    v
+判断 existing.status
+    |
+    +-- != WAITING_FOR_STREAMING_REQ
+    |       |
+    |       +-- streaming_queue 存在
+    |       +-- 将 update 放入 streaming_queue
+    |
+    +-- == WAITING_FOR_STREAMING_REQ
+            |
+            +-- update != None
+            |       |
+            |       v
+            |   _update_request_as_session()
+            |       |
+            |       v
+            |   更新原 Request 的上下文：包括已经生成的tokenid等等
+            |   status = WAITING
+            |
+            +-- update == None
+                    |
+                    v
+                FINISHED_ABORTED
+
+finish_requests(request_ids, finished_status)
+                 |
+                 v
+       检查 finished_status
+                 |
+                 v
+       解析 request_ids
+       ├── str       -> tuple
+       ├── Iterable  -> set
+       └── None      -> self.requests.keys()
+                 |
+                 v
+       第一阶段：遍历目标 Request
+                 |
+                 v
+       self.requests.get(req_id)
+                 |
+          +------+------+
+          |             |
+       不存在/已结束    有效请求
+          |             |
+          v             v
+        跳过       valid_requests
+                        |
+                        v
+               判断 Request.status
+                        |
+              +---------+----------+
+              |                    |
+           RUNNING              其他状态
+              |                    |
+              v                    v
+       running_requests      waiting_requests
+       _to_remove            _to_remove
+                                   |
+                       WAITING_FOR_STREAMING_REQ?
+                                   |
+                              是：计数减一
+                                   |
+                                   v
+       第二阶段：批量移除队列中的 Request
+                        |
+              +---------+----------+
+              |                    |
+       running_requests      waiting_requests
+              |                    |
+       remove_all()          waiting.remove_requests()
+                             skipped_waiting.remove_requests()
+                        |
+                        v
+       第三阶段：遍历 valid_requests
+                        |
+                        v
+       判断是否 WAITING_FOR_REMOTE_KVS
+                        |
+                 +------+------+
+                 |             |
+                是             否
+                 |             |
+                 v             v
+          判断 KV 接收是否完成   delay_free_blocks=False
+          清理接收状态集合
+                 |
+                 v
+          设置 delay_free_blocks
+                        |
+                        v
+          request.status = finished_status
+                        |
+                        v
+          _free_request(request, delay_free_blocks)
+                        |
+                        v
+              返回 valid_requests
+```
 - EngineCore._maybe_publish_request_counts
-- - self.scheduler.get_request_counts()
-  - self.scheduler.get_kv_cache_usage()
+- - self.scheduler.get_request_counts() ： return len(self.running), len(self.waiting) + len(self.skipped_waiting)
+  - self.scheduler.get_kv_cache_usage()： return self.kv_cache_manager.usage
 - EngineCore._process_engine_step
 - - EngineCore.step
   - - self.scheduler.has_requests()
-    - self.scheduler.schedule
+    - self.scheduler.schedule：根据当前请求状态、Token 预算、KV Cache 空间以及各种调度约束，决定本轮哪些 Request 可以执行、每个 Request 处理多少 Token、需要分配哪些 KV Block，最终构造 SchedulerOutput 交给 EngineCore / Worker 执行
     - self.model_executor.execute_model:model_output = future.result()
-    - self.scheduler.get_grammar_bitmask
-    - self.scheduler.update_from_output
-- 
+    - self.scheduler.get_grammar_bitmask： 对需要结构话输出的请求，生成结构化输出掩码举证，用于过滤非法字符
+    - self.scheduler.update_from_output：负责接收 ModelRunner 的执行结果，更新 Scheduler 内部请求状态，并将本轮执行结果整理成 EngineCoreOutputs 返回给上层
+```
+Scheduler.schedule()
+        |
+        v
+生成 SchedulerOutput
+        |
+        v
+EngineCore 获取 Grammar Bitmask
+        |
+        v
+Scheduler.get_grammar_bitmask()
+        |
+        +-- 筛选结构化输出请求
+        |
+        +-- StructuredOutputManager
+        |       |
+        |       v
+        |   grammar_bitmask()
+        |       |
+        |       v
+        |   生成 Token 约束矩阵
+        |
+        v
+GrammarOutput
+        |
+        v
+ModelExecutor.sample_tokens()
+        |
+        v
+应用 Grammar 约束
+        |
+        v
+采样合法 Token
+```
+```
+update_from_output(
+    scheduler_output,
+    model_runner_output
+)
+        |
+        v
+[1. 前置处理]
+        |
+        +--> 提取 ModelRunnerOutput 数据
+        |
+        +--> 释放延迟释放的 KV Blocks
+        |
+        +--> 收集 Perf Stats
+        |
+        v
+[2. KV Connector 结果处理]
+        |
+        +--> 处理 failed_recving
+        |
+        +--> 处理 invalid_block_ids
+        |
+        +--> 收集失败请求 ID
+        |
+        v
+[3. Routed Experts 数据处理]
+        |
+        +--> store_batch() 保存专家路由数据
+        |
+        +--> 构建 request routing offset
+        |
+        v
+[4. 遍历本轮调度请求]
+        |
+        |  for req_id, num_tokens_scheduled
+        |      in num_scheduled_tokens.items()
+        |
+        +--> 更新 num_in_flight_tokens
+        |
+        +--> 判断请求是否失效
+        |       |
+        |       +--> KV 加载失败：跳过
+        |       +--> Request 不存在/已结束：跳过
+        |       +--> stale output 需要丢弃：跳过
+        |
+        +--> 获取本请求生成的 Token
+        |
+        +--> Speculative Decoding 处理
+        |       |
+        |       +--> 计算 Draft Tokens
+        |       +--> 计算 Accepted Tokens
+        |       +--> 计算 Rejected Tokens
+        |       +--> 回滚被拒绝的 Token 计数
+        |       +--> 更新 Spec Decode Stats
+        |
+        +--> 释放 Encoder Inputs
+        |
+        +--> 更新请求输出
+        |       |
+        |       +--> _update_request_with_output()
+        |       +--> 更新 Token / Stop 状态
+        |       +--> Pooling 输出处理
+        |       +--> Encoder-only 完成判断
+        |
+        +--> Grammar Token 校验
+        |       |
+        |       +--> 校验失败：FINISHED_ERROR
+        |
+        +--> Routed Experts 数据提取
+        |
+        +--> 判断是否需要输出
+        |       |
+        |       +--> 提取 Prefill Stats
+        |
+        +--> 请求停止处理
+        |       |
+        |       +--> 获取 finish_reason
+        |       +--> _handle_stopped_request()
+        |       +--> 请求真正结束：_free_request()
+        |       +--> 记录 stopped requests
+        |
+        +--> 提取 Logprobs
+        |
+        +--> 提取 Sampling Mask
+        |
+        +--> 更新 NaN Logits 统计
+        |
+        +--> 构建 EngineCoreOutput
+        |       |
+        |       +--> 按 client_index 分组
+        |
+        v
+[5. 请求队列清理]
+        |
+        +--> running 队列移除 stopped requests
+        |
+        +--> waiting / skipped_waiting 移除
+        |
+        v
+[6. 错误请求处理]
+        |
+        +--> Grammar Compile Error
+        +--> KV Load Failure
+        +--> EC Connector 不可用请求
+        |
+        +--> finish_requests(FINISHED_ERROR)
+        |
+        v
+[7. Connector 状态更新]
+        |
+        +--> _update_from_kv_xfer_finished()
+        |
+        +--> ec_connector.update_connector_output()
+        |
+        +--> 收集 KV Connector Stats
+        |
+        v
+[8. KV Cache Events 收集与发布]
+        |
+        +--> kv_cache_manager.take_events()
+        +--> connector.take_events()
+        +--> KVEventBatch()
+        +--> kv_event_publisher.publish()
+        |
+        v
+[9. 组装最终返回结果]
+        |
+        +--> EngineCoreOutputs 按 client_index 分组
+        |
+        +--> 补充 finished_requests
+        |
+        +--> make_stats()
+        |       |
+        |       +--> Spec Decoding Stats
+        |       +--> KV Connector Stats
+        |       +--> CUDA Graph Stats
+        |       +--> Perf Stats
+        |
+        +--> 将 Scheduler Stats 附加到一个 Client
+        |
+        v
+[10. return]
+        |
+        v
+dict[int, EngineCoreOutputs]
+```
+- Scheduler
+- - self.requests: dict[str, Request] = {}：
+  - - Request 包含RequestStatus状态，用来判断当前请求的状态
+    - streaming_queue：
+  - self.running: list[Request] = []
+  - self.waiting = create_request_queue(self.policy)： 基于策略决定是FIFO队列还是优先级队列；优先级队列：(priority, arrival_time，request_id)
+  - self.skipped_waiting = create_request_queue(self.policy)：底层实现：dequeue和heapq；该队列用于等待其他资源而不能被调度的请求
+
+- 请求状态
+`RequestStatus` 继承自 `enum.IntEnum`，因此各状态具有可比较的整数值顺序；注释明确指出 **`PREEMPTED` 之后的状态均视为终态（finished）**。按生命周期阶段整理如下：
+
+| 枚举名 | 所属阶段 | 含义与触发场景 |
+| --- | --- | --- |
+| `WAITING` | 等待调度 | 已进入队列，等待调度器分配资源（KV block、计算槽位等）开始执行。 |
+| `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR` | 等待前置依赖 | 带有结构化输出约束（如 JSON schema / 正则 / 语法）的请求，等待语法/FSM 状态机准备就绪。 |
+| `WAITING_FOR_REMOTE_KVS` | 等待前置依赖 | 在 P/D 分离等分布式 KV 传输场景下，等待远端 KV cache 拉取完成。 |
+| `WAITING_FOR_STREAMING_REQ` | 等待前置依赖 | 流式输入/交互场景下，等待后续流式请求数据到达。即支持同一个请求的分段输入,当前输入一个请求，后面再输入一个请求进行流式处理 实时音频等双向交互场景 |
+| `RUNNING` | 执行中 | 已被调度器选中，正在参与 prefill 或 decode 前向计算。 |
+| `PREEMPTED` | 抢占挂起 | 显存/KV block 资源紧张时被调度器抢占移出运行队列，后续可重新排队恢复执行（**非终态**）。 |
+| `FINISHED_STOPPED` | 终态（正常结束） | 命中停止条件（如 EOS token、自定义 stop token 或 stop 字符串）而正常结束。 |
+| `FINISHED_LENGTH_CAPPED` | 终态（达到上限） | 生成长度达到 `max_tokens` 或模型上下文长度上限而结束。 |
+| `FINISHED_ABORTED` | 终态（异常/主动中止） | 请求被客户端断开、主动取消或因中止逻辑提前终止。 |
+| `FINISHED_IGNORED` | 终态（被拒绝/忽略） | 因输入超长、参数非法或准入策略限制等未被执行/被跳过而结束。 |
+| `FINISHED_ERROR` | 终态（异常/主动中止） | 执行或推理过程中发生错误（如异常、数值损坏等）而终止。 |
+| `FINISHED_REPETITION` | 终态（触发退出策略） | 检测到重复生成达到设定限制/惩罚退出条件而结束。 |
+
+### 核心设计要点
+
+* **整数序与终态判定**：由于是 `IntEnum`，源码中通常可直接通过数值大小比较来区分“未完成（含 `PREEMPTED`）”与“已结束（`> PREEMPTED`）”。
+* **抢占与恢复**：`PREEMPTED` 处于 `RUNNING` 与各类 `FINISHED_*` 之间，代表临时换出/释放资源而非生命周期终结。
 # **vLLM Scheduler 源码分析：架构、核心类与调度流程**
 
 > 基于 vLLM V1 `Scheduler` 实现源码整理。重点分析 Scheduler 的职责、核心数据结构、类之间的关系、调度算法、KV Cache 管理、请求生命周期及关键执行流程。
