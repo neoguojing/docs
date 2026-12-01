@@ -118,6 +118,21 @@ finish_requests(request_ids, finished_status)
 - - EngineCore.step
   - - self.scheduler.has_requests()
     - self.scheduler.schedule：根据当前请求状态、Token 预算、KV Cache 空间以及各种调度约束，决定本轮哪些 Request 可以执行、每个 Request 处理多少 Token、需要分配哪些 KV Block，最终构造 SchedulerOutput 交给 EngineCore / Worker 执行
+    - - self.kv_cache_manager.new_step_starts()
+    - - running调度循环
+      - - self.ec_connector.ensure_cache_available
+        - self.kv_cache_manager.allocate_slots
+        - self.connector.has_pending_block_frees()
+        - self._preempt_request
+    - - waiting 调度循环
+      -  self._select_waiting_queue_for_scheduling()
+      -  self._get_local_prefix_cache_hit
+      -  self.kv_cache_manager.get_computed_blocks
+      -  self.kv_cache_manager.allocate_slots
+      -  self.connector.update_state_after_alloc
+    - - NewRequestData
+    - - _make_cached_request_data
+      - self._update_after_schedule
     - self.model_executor.execute_model:model_output = future.result()
     - self.scheduler.get_grammar_bitmask： 对需要结构话输出的请求，生成结构化输出掩码举证，用于过滤非法字符
     - self.scheduler.update_from_output：负责接收 ModelRunner 的执行结果，更新 Scheduler 内部请求状态，并将本轮执行结果整理成 EngineCoreOutputs 返回给上层
