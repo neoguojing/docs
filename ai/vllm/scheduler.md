@@ -1,3 +1,19 @@
+- EngineCore.add_request
+- - self.get_supported_tasks()
+- - self.scheduler.get_kv_connector()
+  - self.scheduler.get_ec_connector()
+  - self.scheduler.add_request(request)
+- EngineCore._maybe_publish_request_counts
+- - self.scheduler.get_request_counts()
+  - self.scheduler.get_kv_cache_usage()
+- EngineCore._process_engine_step
+- - EngineCore.step
+  - - self.scheduler.has_requests()
+    - self.scheduler.schedule
+    - self.model_executor.execute_model:model_output = future.result()
+    - self.scheduler.get_grammar_bitmask
+    - self.scheduler.update_from_output
+- 
 # **vLLM Scheduler 源码分析：架构、核心类与调度流程**
 
 > 基于 vLLM V1 `Scheduler` 实现源码整理。重点分析 Scheduler 的职责、核心数据结构、类之间的关系、调度算法、KV Cache 管理、请求生命周期及关键执行流程。
