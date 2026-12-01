@@ -154,7 +154,17 @@ Scheduler 和 Model Runner 形成一个迭代执行闭环：
 入口：
 
 ```
-class Scheduler(SchedulerInterface):    def __init__(        self,        vllm_config: VllmConfig,        kv_cache_config: KVCacheConfig,        structured_output_manager: StructuredOutputManager,        block_size: int,        hash_block_size: int | None = None,        mm_registry: MultiModalRegistry = MULTIMODAL_REGISTRY,        include_finished_set: bool = False,        log_stats: bool = False,    ) -> None:
+class Scheduler(SchedulerInterface):
+  def __init__(
+        self,
+        vllm_config: VllmConfig,
+        kv_cache_config: KVCacheConfig,
+        structured_output_manager: StructuredOutputManager,
+        block_size: int,
+        hash_block_size: int | None = None,
+        mm_registry: MultiModalRegistry = MULTIMODAL_REGISTRY,
+        include_finished_set: bool = False,
+        log_stats: bool = False,    ) -> None:
 ```
 
 初始化主要完成五件事情：
@@ -208,7 +218,12 @@ class Scheduler(SchedulerInterface):    def __init__(        self,        vllm_c
 ### **3.3 核心调度约束**
 
 ```
-self.max_num_running_reqs = self.scheduler_config.max_num_seqsself.max_num_scheduled_tokens = (    self.scheduler_config.max_num_scheduled_tokens    if self.scheduler_config.max_num_scheduled_tokens is not None    else self.scheduler_config.max_num_batched_tokens)self.max_model_len = vllm_config.model_config.max_model_len
+self.max_num_running_reqs = self.scheduler_config.max_num_seqs
+self.max_num_scheduled_tokens = (
+    self.scheduler_config.max_num_scheduled_tokens
+    if self.scheduler_config.max_num_scheduled_tokens is not None
+    else self.scheduler_config.max_num_batched_tokens)
+self.max_model_len = vllm_config.model_config.max_model_len
 ```
 
 三个重要限制：
@@ -228,7 +243,12 @@ Scheduler 内部维护多个请求容器。
 ### **4.1 核心成员变量**
 
 ```
-self.requests: dict[str, Request] = {}self.waiting = create_request_queue(self.policy)self.skipped_waiting = create_request_queue(self.policy)self.running: list[Request] = []self.finished_req_ids: set[str] = set()self.reset_preempted_req_ids: set[str] = set()
+self.requests: dict[str, Request] = {}
+self.waiting = create_request_queue(self.policy)
+self.skipped_waiting = create_request_queue(self.policy)
+self.running: list[Request] = []
+self.finished_req_ids: set[str] = set()
+self.reset_preempted_req_ids: set[str] = set()
 ```
 
 ### **4.2 请求容器关系**
@@ -293,7 +313,9 @@ Scheduler 支持不同的请求调度策略。
 源码中的核心概念：
 
 ```
-self.policy = SchedulingPolicy(self.scheduler_config.policy)self.waiting = create_request_queue(self.policy)self.skipped_waiting = create_request_queue(self.policy)
+self.policy = SchedulingPolicy(self.scheduler_config.policy)
+self.waiting = create_request_queue(self.policy)
+self.skipped_waiting = create_request_queue(self.policy)
 ```
 
 ### **5.1 调度策略**
@@ -365,7 +387,9 @@ Scheduler 并不是简单地先执行 Prefill、再执行 Decode。
 核心计算：
 
 ```
-num_new_tokens = (    request.num_tokens_with_spec    + request.num_output_placeholders    - request.num_computed_tokens)
+num_new_tokens = (
+  request.num_tokens_with_spec    + request.num_output_placeholders    - request.num_computed_tokens
+)
 ```
 
 可以理解为：
@@ -465,7 +489,8 @@ num_new_tokens = (    request.num_tokens_with_spec    + request.num_output_place
 源码：
 
 ```
-token_budget = self.max_num_scheduled_tokensinput_budget = self.scheduler_config.max_num_batched_tokens
+token_budget = self.max_num_scheduled_tokens
+input_budget = self.scheduler_config.max_num_batched_tokens
 ```
 
 两种预算：
@@ -494,7 +519,9 @@ token_budget = self.max_num_scheduled_tokensinput_budget = self.scheduler_config
 核心循环：
 
 ```
-req_index = 0while req_index < len(self.running) and token_budget > 0:    request = self.running[req_index]
+req_index = 0
+while req_index < len(self.running) and token_budget > 0:
+  request = self.running[req_index]
 ```
 
 对于每个 Running 请求：
@@ -511,19 +538,21 @@ req_index = 0while req_index < len(self.running) and token_budget > 0:    reques
 Token 数计算：
 
 ```
-num_new_tokens = (    request.num_tokens_with_spec    + request.num_output_placeholders    - request.num_computed_tokens)
+num_new_tokens = (
+  request.num_tokens_with_spec    + request.num_output_placeholders    - request.num_computed_tokens
+)
 ```
 
 随后限制：
 
 ```
-num_new_tokens = min(    num_new_tokens,    token_budget,    input_budget - draft_slots,)
+num_new_tokens = min( num_new_tokens,    token_budget,    input_budget - draft_slots,)
 ```
 
 同时不能超过模型最大长度：
 
 ```
-num_new_tokens = min(    num_new_tokens,    self.max_model_len    - request.num_computed_tokens    - self.num_sampled_tokens_per_step,)
+num_new_tokens = min(  num_new_tokens,    self.max_model_len- request.num_computed_tokens- self.num_sampled_tokens_per_step,)
 ```
 
 ### **6.5 第三步：KV Block 分配**
@@ -593,7 +622,10 @@ _preempt_request()
 源码中不同策略选择不同的抢占对象：
 
 ```
-if self.policy == SchedulingPolicy.PRIORITY:    preempted_req = max(        self.running,        key=lambda r: (r.priority, r.arrival_time),    )else:    preempted_req = self.running[-1]
+if self.policy == SchedulingPolicy.PRIORITY:
+    preempted_req = max(        self.running,        key=lambda r: (r.priority, r.arrival_time),    )
+else:
+    preempted_req = self.running[-1]
 ```
 
 也就是说：
@@ -676,7 +708,25 @@ self.connector.get_num_new_matched_tokens(    request, block_aligned_local)
 源码：
 
 ```
-scheduler_output = SchedulerOutput(    scheduled_new_reqs=new_reqs_data,    scheduled_cached_reqs=cached_reqs_data,    num_scheduled_tokens=num_scheduled_tokens,    total_num_scheduled_tokens=total_num_scheduled_tokens,    scheduled_spec_decode_tokens=scheduled_spec_decode_tokens,    scheduled_encoder_inputs=scheduled_encoder_inputs,    scheduled_encoder_input_stats=scheduled_encoder_input_stats,    num_common_prefix_blocks=num_common_prefix_blocks,    preempted_req_ids=self.reset_preempted_req_ids,    finished_req_ids=self.finished_req_ids,    free_encoder_mm_hashes=self.encoder_cache_manager.get_freed_mm_hashes(),    new_block_ids_to_zero=self._get_new_block_ids_to_zero(),    has_sync_kv_loads=has_sync_kv_loads,    kv_cache_block_copies=pending_kv_cache_block_copies,    kv_connector_block_state=kv_connector_block_state,    num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,    ec_manager_metadata=self.encoder_cache_manager.get_manager_metadata(),)
+scheduler_output = SchedulerOutput(
+    scheduled_new_reqs=new_reqs_data,
+    scheduled_cached_reqs=cached_reqs_data,
+    num_scheduled_tokens=num_scheduled_tokens,
+    total_num_scheduled_tokens=total_num_scheduled_tokens,
+    scheduled_spec_decode_tokens=scheduled_spec_decode_tokens,
+    scheduled_encoder_inputs=scheduled_encoder_inputs,
+    scheduled_encoder_input_stats=scheduled_encoder_input_stats,
+    num_common_prefix_blocks=num_common_prefix_blocks,
+    preempted_req_ids=self.reset_preempted_req_ids,
+    finished_req_ids=self.finished_req_ids,
+    free_encoder_mm_hashes=self.encoder_cache_manager.get_freed_mm_hashes(),
+    new_block_ids_to_zero=self._get_new_block_ids_to_zero(),
+    has_sync_kv_loads=has_sync_kv_loads,
+    kv_cache_block_copies=pending_kv_cache_block_copies,
+    kv_connector_block_state=kv_connector_block_state,
+    num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
+    ec_manager_metadata=self.encoder_cache_manager.get_manager_metadata(),
+)
 ```
 
 主要字段：
@@ -699,7 +749,8 @@ scheduler_output = SchedulerOutput(    scheduled_new_reqs=new_reqs_data,    sche
 最终执行：
 
 ```
-self._update_after_schedule(scheduler_output)return scheduler_output
+self._update_after_schedule(scheduler_output)
+return scheduler_output
 ```
 
 **SchedulerOutput 是调度计划，不是模型执行结果。**
@@ -1069,7 +1120,9 @@ KVConnector 用于协调不同实例之间的 KV Cache 传输。
 源码注释明确指出：
 
 ```
-# Create KVConnector for the Scheduler.# Note that each Worker will have a corresponding KVConnector# with Role=WORKER.
+# Create KVConnector for the Scheduler.
+# Note that each Worker will have a corresponding KVConnector
+# with Role=WORKER.
 ```
 
 架构：
