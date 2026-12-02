@@ -118,7 +118,7 @@ finish_requests(request_ids, finished_status)
 - - EngineCore.step
   - - self.scheduler.has_requests()
     - self.scheduler.schedule：根据当前请求状态、Token 预算、KV Cache 空间以及各种调度约束，决定本轮哪些 Request 可以执行、每个 Request 处理多少 Token、需要分配哪些 KV Block，最终构造 SchedulerOutput 交给 EngineCore / Worker 执行
-    - - self.kv_cache_manager.new_step_starts()： 通知coordinator新的一轮请求开始
+    - - self.kv_cache_manager.new_step_starts()： 通知KVCacheCoordinator新的一轮请求开始；一般情况下是空函数
     - - running调度循环
       - - self.ec_connector.ensure_cache_available
         - self.kv_cache_manager.allocate_slots
