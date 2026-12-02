@@ -129,10 +129,12 @@ finish_requests(request_ids, finished_status)
         - self.connector.has_pending_block_frees()
         - self._preempt_request： 仅runing的请求可以被抢占
         - - self.kv_cache_manager.pop_blocks_for_free
+          - self.deferred_frees: deque[tuple[int, list[KVCacheBlock]]] = deque()： 需要释放的blocks放入这个队列
           - self.encoder_cache_manager.free(request)
           - request.status = RequestStatus.PREEMPTED
           - self.waiting.prepend_request(request)： 加入等待队列
-    - - waiting 调度循环
+    - 记录调度的请求，blocks和buget递减等等
+    - - waiting 调度循环token_budget>0 和等待队列不未空：调度暂停或者请求抢占（资源不足）则不进行等待队列调度
       -  self._select_waiting_queue_for_scheduling()
       -  self._get_local_prefix_cache_hit
       -  self.kv_cache_manager.get_computed_blocks
