@@ -49,3 +49,30 @@
 | `resumable` | `bool` | 流式输出是否支持恢复 |
 | `streaming_queue` | `deque[StreamingUpdate | None] | None` | 流式输出更新队列 |
 | `abort_immediately` | `bool` | 加入调度器后是否立即中止 |
+
+## SchedulerOutput
+| 字段名 | 类型注解 | 默认值 / `make_empty` | 说明 |
+| --- | --- | --- | --- |
+| `scheduled_new_reqs` | `list[NewRequestData]` | `[]` | 本步首次被调度的请求完整数据列表；Worker 端缓存，后续步无需重复下发。 |
+| `scheduled_cached_reqs` | `CachedRequestData` | `CachedRequestData.make_empty()` | 本步再次被调度的存量请求增量变更（diff），降低序列化与通信开销。 |
+| `num_scheduled_tokens` | `dict[str, int]` | `{}` | 映射 `req_id -> 本步调度的 token 数量`。 |
+| `total_num_scheduled_tokens` | `int` | `0` | 本步所有请求调度的 token 总数，等于 `sum(num_scheduled_tokens.values())`。 |
+| `scheduled_spec_decode_tokens` | `dict[str, list[int]]` | `{}` | 映射 `req_id -> 本步调度的投机解码草稿 token ID 列表`；无草稿 token 的请求不包含在内。 |
+| `scheduled_encoder_inputs` | `dict[str, list[int]]` | `{}` | 映射 `req_id -> 本步需送入编码器（如视觉编码器）的多模态输入下标列表`。 |
+| `num_common_prefix_blocks` | `list[int]` | `[]` | 每个 KV cache 分组中所有已调度请求的公共前缀 block 数量，可用于级联注意力（Cascade Attention）。 |
+| `finished_req_ids` | `set[str]` | `set()` | 上一步到本步之间已结束的请求 ID 集合，通知 Worker 释放对应缓存状态。 |
+| `free_encoder_mm_hashes` | `list[str]` | `[]` | 待从编码器缓存（EC Cache）中释放的多模态内容哈希列表。 |
+| `scheduled_encoder_input_stats` | `ScheduledEncoderInputStats | None` | `None` | 编码器输入调度的统计指标对象。 |
+| `preempted_req_ids` | `set[str] | None` | `None` | 本步被抢占的请求 ID 集合（主要供 V2 ModelRunner 使用）。 |
+| `has_structured_output_requests` | `bool` | `False` | 本步已调度请求中是否存在启用结构化输出的请求（主要在异步调度场景设置）。 |
+| `pending_structured_output_tokens` | `bool` | `False` | 已调度请求是否已具备计算语法位掩码所需的全部输出 token。 |
+| `num_invalid_spec_tokens` | `dict[str, int] | None` | `None` | 用于修正投机解码接受率统计的无效草稿 token 计数。 |
+| `kv_connector_metadata` | `KVConnectorMetadata | None` | `None` | KV Cache Connector 元数据（用于 P/D 分离等跨节点/外部 KV 传输）。 |
+| `has_sync_kv_loads` | `bool` | `False` | 本步是否存在需同步加载 KV（`load_async=False`）的已调度请求。 |
+| `ec_connector_metadata` | `ECConnectorMetadata | None` | `None` | Encoder Cache Connector 元数据（用于 E/P/D 等编码器缓存传输）。 |
+| `ec_manager_metadata` | `EncoderCacheManagerMetadata | None` | `None` | Encoder Cache Manager 元数据。 |
+| `new_block_ids_to_zero` | `list[int] | None` | `None` | 本步新分配的 block ID 列表；Worker 需在使用前清零显存，防止残留 `NaN` 或脏数据污染 Attention 或 SSM 计算。 |
+| `kv_cache_block_copies` | `list[KVCacheBlockCopy] | None` | `None` | 写时复制（CoW） block 拷贝指令列表，在清零新 block 之后、前向计算之前执行。 |
+| `block_table_updates` | `dict[str, tuple[list[int], ...]] | None` | `None` | 完整替换增量追加 block ID 的块表行映射。 |
+| `kv_connector_block_state` | `KVConnectorBlockState | None` | `None` | 调度器内部状态；到达 Worker 时始终为 `None`。 |
+| `num_spec_tokens_to_schedule` | `int` | `0` | 动态投机解码下，调度器为下一步选定的最优草稿 token 数量。 |
