@@ -1,3 +1,57 @@
+```
+allocate_slots(request, ...)
+│
+├── 1. 准备 Prefix Cache 命中 Block
+│   ├── new_computed_blocks.blocks
+│   └── retained_hit_group_ids
+│       └── 根据 reused Token 数裁剪各 KV Cache Group 的 Block
+│
+├── 2. 计算 Token 状态
+│   ├── num_local_computed_tokens
+│   │   = request.num_computed_tokens + num_new_computed_tokens
+│   │
+│   └── total_computed_tokens
+│       = min(local_computed + external_computed, max_model_len)
+│
+├── 3. 计算 Watermark
+│   └── watermark_blocks
+│       └── WAITING / PREEMPTED 且已有请求被调度时应用
+│
+├── 4. 可选：完整序列准入检查
+│   └── full_sequence_must_fit
+│       ├── coordinator.get_num_blocks_to_allocate()
+│       ├── block_pool.get_num_free_blocks()
+│       └── 不足则 return None
+│
+├── 5. 释放 Sliding Window 不再需要的 Block
+│   └── coordinator.remove_skipped_blocks()
+│
+├── 6. 计算本次实际需要分配的 Block
+│   ├── num_tokens_main_model
+│   ├── num_tokens_need_slot
+│   ├── coordinator.get_num_blocks_to_allocate()
+│   └── block_pool.get_num_free_blocks()
+│       └── 扣除 reserved_blocks
+│           └── 不足则 return None
+│
+├── 7. 接入 Prefix Cache / External KV Block
+│   └── coordinator.allocate_new_computed_blocks()
+│
+├── 8. 分配本次需要的 KV Cache Block
+│   └── coordinator.allocate_new_blocks()
+│
+├── 9. 是否延迟缓存
+│   └── delay_cache_blocks
+│       ├── True  → create_kv_cache_blocks() → return
+│       └── False → 继续
+│
+├── 10. 提交 Prefix Cache
+│    ├── 计算 num_tokens_to_cache
+│    └── coordinator.cache_blocks()
+│
+└── 11. 返回新分配的 KV Cache Blocks
+     └── create_kv_cache_blocks(new_blocks)
+```
 
 # **vLLM KV Cache 核心类架构**
 
