@@ -122,10 +122,16 @@ finish_requests(request_ids, finished_status)
     - - running调度循环: 遍历running队列且token_budget>0，每一轮处理一个请求
       - 当前请求已经达到最大输出token上限，continue：request.num_computed_tokens + 1 - (request.num_output_placeholders-1) >= request.num_prompt_tokens + request.max_tokens
       - num_new_tokens 为0,则该请求无需调度
+      - 分配和抢占循环 while true
       - - self.ec_connector.ensure_cache_available
-        - self.kv_cache_manager.allocate_slots
+        - self.kv_cache_manager.allocate_slots： 返回KVCacheBlocks对象，分配成功则跳出循环
+        - 分配失败，从runing队列中依据优先级或者FIFO，获取被抢占的请求：1.FIFO，从running队列删除；2.优先级：要回复已经分配的资源和数据结构
         - self.connector.has_pending_block_frees()
-        - self._preempt_request
+        - self._preempt_request： 仅runing的请求可以被抢占
+        - - self.kv_cache_manager.pop_blocks_for_free
+          - self.encoder_cache_manager.free(request)
+          - request.status = RequestStatus.PREEMPTED
+          - self.waiting.prepend_request(request)： 加入等待队列
     - - waiting 调度循环
       -  self._select_waiting_queue_for_scheduling()
       -  self._get_local_prefix_cache_hit
