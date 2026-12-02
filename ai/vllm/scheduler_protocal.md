@@ -76,3 +76,41 @@
 | `block_table_updates` | `dict[str, tuple[list[int], ...]] | None` | `None` | 完整替换增量追加 block ID 的块表行映射。 |
 | `kv_connector_block_state` | `KVConnectorBlockState | None` | `None` | 调度器内部状态；到达 Worker 时始终为 `None`。 |
 | `num_spec_tokens_to_schedule` | `int` | `0` | 动态投机解码下，调度器为下一步选定的最优草稿 token 数量。 |
+
+
+
+### NewRequestData
+> `NewRequestData` 用于承载**首次被调度**的请求初始状态与上下文信息，随 `SchedulerOutput.scheduled_new_reqs` 发送给 Worker / ModelRunner，以便在执行端建立本地缓存并启动首轮计算，后续调度步则只需通过 `CachedRequestData` 增量同步变化。
+
+| 字段名 | 类型注解 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `req_id` | `str` | 无（必填） | 请求的唯一标识符，用于在调度器与 Worker 缓存之间关联请求状态。 |
+| `prompt_token_ids` | `list[int] | None` | 无（必填） | 输入 prompt 的 token ID 序列；纯 embedding 输入等场景可能为 `None`。 |
+| `mm_features` | `list[MultiModalFeatureSpec]` | 无（必填） | 多模态特征规格列表（如图像、音频等多模态输入对应的特征元数据与占位信息）。 |
+| `sampling_params` | `SamplingParams | None` | 无（必填） | 生成式任务的采样参数配置；Pooling 任务时通常为 `None`。 |
+| `pooling_params` | `PoolingParams | None` | 无（必填） | Pooling 类任务（如 embedding / rerank）的参数配置；生成式任务时通常为 `None`。 |
+| `block_ids` | `tuple[list[int], ...]` | 无（必填） | 各 KV cache 分组（或层级/组）为该请求分配的物理 block ID 列表元组，用于构建初始块表。 |
+| `num_computed_tokens` | `int` | 无（必填） | 起始已计算的 token 数量（如命中前缀缓存或恢复场景下的已有计算进度）。 |
+| `lora_request` | `LoRARequest | None` | 无（必填） | 请求绑定的 LoRA 适配器请求信息，供执行端加载或路由对应权重。 |
+| `prompt_embeds` | `torch.Tensor | None` | `None` | 直接传入的 prompt 嵌入张量，用于跳过标准 token embedding 查找或提供自定义向量输入。 |
+| `prompt_is_token_ids` | `list[bool] | None` | `None` | 混合输入模式下的位置掩码，指明各位置使用 `prompt_token_ids` 还是 `prompt_embeds`。 |
+| `prefill_token_ids` | `list[int] | None` | `None` | 预填充阶段使用的 token ID 序列，仅供 V2 ModelRunner 使用。 |
+
+### CachedRequestData
+> `CachedRequestData` 用于承载**存量已缓存请求在当前调度步的增量变更**，随 `SchedulerOutput.scheduled_cached_reqs` 发送给 Worker / ModelRunner，避免重复下发静态 prompt、采样参数等已缓存的请求数据。
+
+---
+
+### 1. 字段清单与说明
+
+| 字段名 | 类型注解 | 说明 |
+| --- | --- | --- |
+| `req_ids` | `list[str]` | 本步被调度的存量请求 ID 列表；后续多个按请求对齐的列表字段均按此下标顺序一一对应。 |
+| `resumed_req_ids` | `set[str]` | 本步恢复执行的请求 ID 集合（如抢占后恢复或挂起后重入）。不在该集合中的请求，其 `new_block_ids` 会**追加**到原有 block ID 后；在集合中的请求，则直接用 `new_block_ids` **替换**原有 block ID。 |
+| `new_token_ids` | `list[list[int]]` | 按 `req_ids` 对齐的新生成 token ID 列表；仅在启用流水线并行（PP）时使用，未启用 PP 时为空。 |
+| `all_token_ids` | `dict[str, list[int]]` | 仅供 MRV1（ModelRunner V1）使用：针对**上一步未被调度**的请求，将完整 token ID 序列透传给 connector；不包含上一步刚被调度的请求。 |
+| `new_block_ids` | `list[tuple[list[int], ...] | None]` | 按 `req_ids` 对齐的新分配 KV block ID（按 KV cache 分组组织为元组）；结合 `resumed_req_ids` 决定是追加还是替换块表。 |
+| `num_computed_tokens` | `list[int]` | 按 `req_ids` 对齐的各请求当前已计算的 token 总数。 |
+| `num_output_tokens` | `list[int]` | 按 `req_ids` 对齐的各请求当前已生成的输出 token 数量。 |
+
+---
