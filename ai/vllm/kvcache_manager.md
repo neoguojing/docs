@@ -52,6 +52,7 @@ allocate_slots(request, ...)
 └── 11. 返回新分配的 KV Cache Blocks
      └── create_kv_cache_blocks(new_blocks)
 ```
+- self.kv_cache_manager.pop_blocks_for_free(request)
 
 # **vLLM KV Cache 核心类架构**
 
