@@ -118,7 +118,7 @@ finish_requests(request_ids, finished_status)
 - - EngineCore.step
   - - self.scheduler.has_requests()
     - self.scheduler.schedule：根据当前请求状态、Token 预算、KV Cache 空间以及各种调度约束，决定本轮哪些 Request 可以执行、每个 Request 处理多少 Token、需要分配哪些 KV Block，最终构造 SchedulerOutput 交给 EngineCore / Worker 执行
-    - - self.kv_cache_manager.new_step_starts()
+    - - self.kv_cache_manager.new_step_starts()： 通知coordinator新的一轮请求开始
     - - running调度循环
       - - self.ec_connector.ensure_cache_available
         - self.kv_cache_manager.allocate_slots
@@ -136,7 +136,29 @@ finish_requests(request_ids, finished_status)
     - self.model_executor.execute_model:model_output = future.result()
     - self.scheduler.get_grammar_bitmask： 对需要结构话输出的请求，生成结构化输出掩码举证，用于过滤非法字符
     - self.scheduler.update_from_output：负责接收 ModelRunner 的执行结果，更新 Scheduler 内部请求状态，并将本轮执行结果整理成 EngineCoreOutputs 返回给上层
+
 ```
+self.max_num_running_reqs = self.scheduler_config.max_num_seqs ： 单次调度中最大处理的请求数，默认128
+self.max_num_scheduled_tokens = (  ：单次最大调度token数量：默认2048
+            self.scheduler_config.max_num_scheduled_tokens
+            if self.scheduler_config.max_num_scheduled_tokens is not None
+            else self.scheduler_config.max_num_batched_tokens
+        )
+
+| 参数                       | 类型                           | 含义                                                         |
+| ------------------------ | ---------------------------- | ---------------------------------------------------------- |
+| `scheduled_new_reqs`     | `list[Request]`              | 本轮新加入调度的请求（Waiting → Running）                              |
+| `scheduled_resumed_reqs` | `list[Request]`              | 本轮恢复调度的请求（被 Preempt 的请求重新参与调度）                             |
+| `scheduled_running_reqs` | `list[Request]`              | 本轮继续参与调度的 Running 请求                                       |
+| `preempted_reqs`         | `list[Request]`              | 本轮被抢占（Preempt）的请求，通常因 KV Cache 资源不足等原因                     |
+| `req_to_new_blocks`      | `dict[str, KVCacheBlocks]`   | Request ID 到本轮新分配 KV Cache Blocks 的映射                      |
+| `num_scheduled_tokens`   | `dict[str, int]`             | Request ID 到本轮调度 Token 数量的映射                               |
+| `token_budget`           | `int`  2048                  | 本轮剩余可调度 Token 预算，初始化为 `max_num_scheduled_tokens`，调度过程中逐步扣减 |
+| `spec`                   | `SpeculativeConfig \\| None` | 推测解码配置对象，没有启用推测解码时为 `None`                                 |
+| `draft_slots`            | `int`                        | 推测解码每个请求最多需要预留的新 Draft Token Slot 数量；未启用推测解码时为 0           |
+| `input_budget`           | `int`  2048                  | 本轮 Batch 的 Token 总处理预算，初始化为 `max_num_batched_tokens`       |
+
+
 Scheduler.schedule()
         |
         v
