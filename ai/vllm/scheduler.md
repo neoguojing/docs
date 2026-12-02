@@ -119,7 +119,9 @@ finish_requests(request_ids, finished_status)
   - - self.scheduler.has_requests()
     - self.scheduler.schedule：根据当前请求状态、Token 预算、KV Cache 空间以及各种调度约束，决定本轮哪些 Request 可以执行、每个 Request 处理多少 Token、需要分配哪些 KV Block，最终构造 SchedulerOutput 交给 EngineCore / Worker 执行
     - - self.kv_cache_manager.new_step_starts()： 通知KVCacheCoordinator新的一轮请求开始；一般情况下是空函数
-    - - running调度循环
+    - - running调度循环: 遍历running队列且token_budget>0，每一轮处理一个请求
+      - 当前请求已经达到最大输出token上限，continue：request.num_computed_tokens + 1 - (request.num_output_placeholders-1) >= request.num_prompt_tokens + request.max_tokens
+      - num_new_tokens 为0,则该请求无需调度
       - - self.ec_connector.ensure_cache_available
         - self.kv_cache_manager.allocate_slots
         - self.connector.has_pending_block_frees()
@@ -144,6 +146,11 @@ self.max_num_scheduled_tokens = (  ：单次最大调度token数量：默认2048
             if self.scheduler_config.max_num_scheduled_tokens is not None
             else self.scheduler_config.max_num_batched_tokens
         )
+Request.num_output_placeholders : 记录异步调度中已预留、但尚未确认的输出 Token 数量
+Request.num_output_tokens_in_flight : 请求被抢占时仍在途、尚未返回的输出 Token 数量；返回后需要接收，但不能修改已重置的计数器
+Request.num_prompt_tokens :输入 prompt 的总 token 数
+Request.num_computed_tokens :	已完成计算的 token 数量
+Request.num_tokens_with_spec = len(self._all_token_ids# Prompt + 已生成的真实输出 Token) + len(self.spec_token_ids# Speculative Decoding 产生的候选 Token) ： 包含未被计算的token数量
 
 | 参数                       | 类型                           | 含义                                                         |
 | ------------------------ | ---------------------------- | ---------------------------------------------------------- |
@@ -157,6 +164,60 @@ self.max_num_scheduled_tokens = (  ：单次最大调度token数量：默认2048
 | `spec`                   | `SpeculativeConfig \\| None` | 推测解码配置对象，没有启用推测解码时为 `None`                                 |
 | `draft_slots`            | `int`                        | 推测解码每个请求最多需要预留的新 Draft Token Slot 数量；未启用推测解码时为 0           |
 | `input_budget`           | `int`  2048                  | 本轮 Batch 的 Token 总处理预算，初始化为 `max_num_batched_tokens`       |
+
+num_new_tokens = (
+      request.num_tokens_with_spec
+      + request.num_output_placeholders
+      - request.num_computed_tokens
+  )
+num_new_tokens 需要小于 token_budget 和 input_budget；两个budget会递减，即会在每轮调度中被消耗
+num_new_tokens 需要小于 self.max_model_len - request.num_computed_tokens （剩余上下文长度）
+max_model_len（上下文窗口长度）是针对每个 Request 单独限制的
+
+以下体现了continue batching的思想
+| 场景             | 已有 Token num_tokens_with_spec | 已计算 Token num_computed_tokens | 差值  |
+| -------------- | -------- | --------- | --- |
+| 刚接收请求（Prefill） | 100      | 0         | 100 |
+| Prefill 计算一部分  | 100      | 64        | 36  |
+| Prefill 全部完成   | 100      | 100       | 0   |
+| Decode 生成 T101 | 101      | 100       | 1   |
+| T101 计算完成      | 101      | 101       | 0   |
+| Decode 生成 T102 | 102      | 101       | 1   |
+
+每个 Token 在经过每一层 Transformer 时，都需要通过该层的 Wk、Wv 投影矩阵，计算出自己的 K、V 向量，然后写入 KV Cache。
+
+用户输入：
+T1 T2 T3 T4 T5
+        |
+        v
+     Prefill
+        |
+        v
+T1 T2 T3 T4 T5
+全部计算完成
+        |
+        v
+   Decode 预测
+        |
+        v
+T1 T2 T3 T4 T5 T6
+                  ^
+                  |
+             T6 已生成
+             尚未计算
+        |
+        v
+   下一轮 Decode
+        |
+        v
+模型计算 T6，生成 KV Cache
+        |
+        v
+T1 T2 T3 T4 T5 T6 T7
+                     ^
+                     |
+                 T7 已生成
+                 尚未计算
 
 
 Scheduler.schedule()
