@@ -479,6 +479,8 @@ dict[int, EngineCoreOutputs]
 | `FINISHED_REPETITION` | 终态（触发退出策略） | 检测到重复生成达到设定限制/惩罚退出条件而结束。 |
 
 ```
+```
+
 # vLLM Scheduler 深度解析：请求生命周期与批处理调度
 
 > 本章围绕 vLLM V1 Engine Core 中的 `Scheduler` 展开。以请求生命周期为主线，分析调度器的职责边界、核心类与状态、`schedule()` 调度算法、Token 进度模型，以及 Continuous Batching、Chunked Prefill 如何通过每轮调度实现。KV Cache 仅介绍与调度决策直接相关的部分。
