@@ -55,6 +55,9 @@ allocate_slots(request, ...)
 - self.kv_cache_manager.pop_blocks_for_free(request)
 - self.kv_cache_manager.get_computed_blocks(request): 获取被计算的token，通常是获取prefix命中的token
 - self.kv_cache_manager.get_num_common_prefix_blocks(any_request_id)：最长共用prefix
+- self.kv_cache_manager.take_kv_cache_block_copies()
+    )： 获取需要copy的block，因为写时复制需要保留的blocks
+-   self.kv_cache_manager.block_pool.free_blocks(blocks)
 
 # **vLLM KV Cache 核心类架构**
 
