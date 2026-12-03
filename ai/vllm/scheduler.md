@@ -135,17 +135,53 @@ finish_requests(request_ids, finished_status)
           - self.waiting.prepend_request(request)： 加入等待队列
     - 记录调度的请求，blocks和buget递减等等
     - - waiting 调度循环token_budget>0 和等待队列不未空：调度暂停或者请求抢占（资源不足）则不进行等待队列调度
-      -  self._select_waiting_queue_for_scheduling()
-      -  self._get_local_prefix_cache_hit
+      - 总请求数校验： if num_running >= self.max_num_running_reqs: 中止等待调度
+      -  self._select_waiting_queue_for_scheduling()：选择skipped_waiting或者waiting队列
+```
+_select_waiting_queue_for_scheduling()
+                  |
+          policy == FCFS ?
+             /        \
+           Yes         No
+            |           |
+    skipped_waiting    两个队列
+       非空？           都非空？
+       /   \           /    \
+     Yes   No        Yes     No
+      |     |         |       |
+  返回skip  返回     比较两个  返回非空
+           waiting   队头请求   队列
+                      |
+               waiting_req <
+               skipped_req ?
+                  /     \
+                Yes      No
+                 |        |
+             返回waiting  返回skipped
+```
+      - 提取一个请求，1.尝试解除其阻塞状态，依然阻塞则跳过；2.request.num_stale_output_tokens > 0有尚未交付的token则暂时跳过； 维护一个step_skipped_waiting临时跳过等待队列
+      -  若请求没有被计算的token：self._get_local_prefix_cache_hit，获取命中的前缀token
+      - 计算该请求需要调度的token数：num_new_tokens = request.num_tokens - num_computed_tokens
       -  self.kv_cache_manager.get_computed_blocks
-      -  self.kv_cache_manager.allocate_slots
+      -  self.kv_cache_manager.allocate_slots： 为需要调度的token分配blocks
+      - 请求出队，并加入running队列，加入scheduled_new_reqs，scheduled_resumed_reqs，调整预算
+      - self.skipped_waiting.prepend_requests(step_skipped_waiting)：跳过的请求放入队列
+      - self.kv_cache_manager.get_num_common_prefix_blocks(any_request_id)：获取最长共用prefix
       -  self.connector.update_state_after_alloc
-    - - NewRequestData
-    - - _make_cached_request_data
-      - self._update_after_schedule
+    - - 构建[NewRequestData]
+    - - _make_cached_request_data：构建CachedRequestData
+      - self.kv_cache_manager.take_boundary_state_offloads():用于Mamba
+      - kv_cache_block_copies, cow_retained_blocks = (
+            self.kv_cache_manager.take_kv_cache_block_copies()
+        )： 获取需要copy的block，因为写时复制需要保留的blocks
+      - self._free_cow_retained_blocks(cow_retained_blocks, self.sched_step_seq + 1)： 直接释放或者请求放入defer_block_free
+      - SchedulerOutput 构建
+      - self._update_after_schedule：更新scheduel 和 request的状态
     - self.model_executor.execute_model:model_output = future.result()
     - self.scheduler.get_grammar_bitmask： 对需要结构话输出的请求，生成结构化输出掩码举证，用于过滤非法字符
-    - self.scheduler.update_from_output：负责接收 ModelRunner 的执行结果，更新 Scheduler 内部请求状态，并将本轮执行结果整理成 EngineCoreOutputs 返回给上层
+    - self.scheduler.update_from_output：
+    - - 负责接收 ModelRunner 的执行结果，更新 Scheduler 内部请求状态，并将本轮执行结果整理成 EngineCoreOutputs 返回给上层
+    - - processed_step_seq+=1
 
 ```
 self.max_num_running_reqs = self.scheduler_config.max_num_seqs ： 单次调度中最大处理的请求数，默认128
@@ -159,6 +195,12 @@ Request.num_output_tokens_in_flight : 请求被抢占时仍在途、尚未返回
 Request.num_prompt_tokens :输入 prompt 的总 token 数
 Request.num_computed_tokens :	已完成计算的 token 数量
 Request.num_tokens_with_spec = len(self._all_token_ids# Prompt + 已生成的真实输出 Token) + len(self.spec_token_ids# Speculative Decoding 产生的候选 Token) ： 包含未被计算的token数量
+
+self.deferred_frees: deque[tuple[int, list[KVCacheBlock]]] = deque()：
+fence_seq	释放屏障序号，表示至少需要完成到哪个 Step
+blocks	等待释放的 KV Cache Block 列表
+
+
 
 | 参数                       | 类型                           | 含义                                                         |
 | ------------------------ | ---------------------------- | ---------------------------------------------------------- |
@@ -181,6 +223,9 @@ num_new_tokens = (
 num_new_tokens 需要小于 token_budget 和 input_budget；两个budget会递减，即会在每轮调度中被消耗
 num_new_tokens 需要小于 self.max_model_len - request.num_computed_tokens （剩余上下文长度）
 max_model_len（上下文窗口长度）是针对每个 Request 单独限制的
+
+self.sched_step_seq = 0 ： 已调度的非空 Step 序号
+self.processed_step_seq = 0 已完成处理的非空 Step 序号
 
 以下体现了continue batching的思想
 | 场景             | 已有 Token num_tokens_with_spec | 已计算 Token num_computed_tokens | 差值  |
