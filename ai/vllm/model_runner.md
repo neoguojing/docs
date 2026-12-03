@@ -1,4 +1,6 @@
 - self.model_executor.execute_model(scheduler_output, non_block=True)
+- UniProcExecutor.execute_model: /home/neo/workspace/vllm/vllm/v1/executor/uniproc_executor.py
+- 
 
 下面基于你上传的 **2348 行&#x20;**`GPUModelRunner`**&#x20;源码**整理成一份完整的 GitHub Markdown 技术文档。
 
