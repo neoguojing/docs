@@ -1,3 +1,4 @@
+- self.model_executor.execute_model(scheduler_output, non_block=True)
 
 下面基于你上传的 **2348 行&#x20;**`GPUModelRunner`**&#x20;源码**整理成一份完整的 GitHub Markdown 技术文档。
 
