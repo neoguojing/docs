@@ -1,56 +1,70 @@
+- allocate_slots
 ```
+关键参数：
+request： 以请求为单位分配
+num_new_tokens： 将要分配的token数量
+num_new_computed_tokens： prefix 命中的token
+new_computed_blocks： num_new_computed_tokens的缓存blocks
+self.watermark_blocks： 为request 保留一部分空闲block，防止频繁抢占；抢占是因为当前request无法分配新的block；
 allocate_slots(request, ...)
 │
 ├── 1. 准备 Prefix Cache 命中 Block
 │   ├── new_computed_blocks.blocks
-│   └── retained_hit_group_ids
+│   └── retained_hit_group_ids： 因为外部访问需要保留的：groupid；用token/block_size(来自各个group的manager)
 │       └── 根据 reused Token 数裁剪各 KV Cache Group 的 Block
 │
 ├── 2. 计算 Token 状态
 │   ├── num_local_computed_tokens
-│   │   = request.num_computed_tokens + num_new_computed_tokens
+│   │   = request.num_computed_tokens + num_new_computed_tokens，当前请求历史已推进的计算进度+当前调度命中prefix的token
 │   │
 │   └── total_computed_tokens
 │       = min(local_computed + external_computed, max_model_len)
 │
 ├── 3. 计算 Watermark
-│   └── watermark_blocks
+│   └── watermark_blocks： 为request 保留一部分空闲block，防止频繁抢占
 │       └── WAITING / PREEMPTED 且已有请求被调度时应用
 │
-├── 4. 可选：完整序列准入检查
+├── 4. 可选：完整序列准入检查：默认false不执行
 │   └── full_sequence_must_fit
 │       ├── coordinator.get_num_blocks_to_allocate()
 │       ├── block_pool.get_num_free_blocks()
 │       └── 不足则 return None
 │
-├── 5. 释放 Sliding Window 不再需要的 Block
-│   └── coordinator.remove_skipped_blocks()
+├── 5. 释放 Sliding Window 不再需要的 Block 优先回收自身无用 Block
+│   └── coordinator.remove_skipped_blocks()： 遍历每组manger，依次调用 manager.remove_skipped_blocks
+    --- 滑动窗口需要跳过的token数量：num_computed_tokens - self.sliding_window + 1
+    --- num_skipped_blocks = num_skipped_tokens // self.block_size
+    --- SingleTypeKVCacheManager._remove_blocks_in_range
+    --- BlockPool.free_blocks
 │
 ├── 6. 计算本次实际需要分配的 Block
 │   ├── num_tokens_main_model
 │   ├── num_tokens_need_slot
-│   ├── coordinator.get_num_blocks_to_allocate()
-│   └── block_pool.get_num_free_blocks()
+│   ├── coordinator.get_num_blocks_to_allocate()：遍历每个group的manager，计算需要分配的blocks
+        - SingleTypeKVCacheManager.get_num_blocks_to_allocate
+       
+│   └── block_pool.get_num_free_blocks(): 计算available_blocks
 │       └── 扣除 reserved_blocks
 │           └── 不足则 return None
-│
+│   --- required_blocks = num_blocks_to_allocate + watermark_blocks
+    --- required_blocks > available_blocks
 ├── 7. 接入 Prefix Cache / External KV Block
 │   └── coordinator.allocate_new_computed_blocks()
 │
 ├── 8. 分配本次需要的 KV Cache Block
-│   └── coordinator.allocate_new_blocks()
+│   └── coordinator.allocate_new_blocks()： 遍历manager，分配block，本质上是从blockpool的空闲队列获取
 │
 ├── 9. 是否延迟缓存
 │   └── delay_cache_blocks
 │       ├── True  → create_kv_cache_blocks() → return
 │       └── False → 继续
 │
-├── 10. 提交 Prefix Cache
+├── 10. 提交 Prefix Cache：将新分配的block注册到prefix cache中
 │    ├── 计算 num_tokens_to_cache
 │    └── coordinator.cache_blocks()
 │
 └── 11. 返回新分配的 KV Cache Blocks
-     └── create_kv_cache_blocks(new_blocks)
+     └── create_kv_cache_blocks(new_blocks) 构建：KVCacheBlocks对象
 ```
 - self.kv_cache_manager.pop_blocks_for_free(request)
 - self.kv_cache_manager.get_computed_blocks(request): 获取被计算的token，通常是获取prefix命中的token
