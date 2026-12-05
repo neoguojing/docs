@@ -3,6 +3,8 @@
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/__init__.py
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/sample/sampler.py
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/default_loader.py
+- /home/neo/workspace/vllm/vllm/model_executor/models/gemma4_mm.py
+- vllm.model_executor.models: 内置支持的模型定义路径
 ```
 JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 Kernel 源码可以针对不同 dtype、shape、GPU 架构等配置编译出不同版本。JitWarmupRegistry 就是提前收集这些编译需求，避免正式推理时再临时编译。
 ```
@@ -34,6 +36,10 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - - - - BaseModelLoader.create_model
 - - - - - - initialize_model: /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - - - - - - - get_model_architecture： 依据model_config.model（模型名称），model_config.hf_config.architectures=Gemma4ForConditionalGeneration 等hash值，在
+- - - - - - - vllm.model_executor.models.gemma4_mm.Gemma4ForConditionalGeneration 获取类的type
+- - - - - - - Gemma4ForConditionalGeneration() : 初始化
+- - - - - - - - init_vllm_registered_model()
+- - - - - - - - - 
 - - - - - BaseModelLoader.load_weights
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
@@ -44,5 +50,135 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - initialize_model
 ```
+```
 
+Gemma4ForConditionalGeneration.__init__
+    │
+    └── init_vllm_registered_model
+          │
+          ├── 模型注册表查找
+          ├── 获取 Gemma4ForCausalLM
+          ├── 实例化模型
+          │
+          └── Gemma4ForCausalLM.__init__
+                │
+                ├── Gemma4Model
+                ├── Embedding
+                ├── Transformer Layers
+                ├── Attention
+                ├── MoE
+                └── LM Head
+
+Gemma4ForConditionalGeneration
+│
+├── vision_tower
+│   └── Vision Transformer
+│
+├── embed_vision
+│   └── Vision → Text Embedding
+│
+├── audio_tower
+│   └── Audio Encoder
+│
+├── embed_audio
+│   └── Audio → Text Embedding
+│
+└── language_model
+    └── Gemma4ForCausalLM
+        ├── embed_tokens
+        ├── Transformer Layers
+        │   ├── Attention
+        │   ├── MLP / MoE
+        │   └── PLE
+        └── lm_head
+```
+
+
+```
+
+## 模型预注册
+- build_async_engine_client_from_engine_args
+- engine_args.create_engine_config
+- model_config = self.create_model_config()
+- ModelConfig()
+- get_model_arch_config
+- supports_multimodal_inputs
+- _create_processing_info
+- _get_model_cls
+- model = _LazyRegisteredModel(module_name='vllm.model_executor.models.gemma4_mm',
+class_name='Gemma4ForConditionalGeneration')
+- _ModelRegistry.models 包含了class_name 到 module_name的映射
+```
+一、模型注册阶段
+vllm/model_executor/models/
+    |
+    +-- gemma4_mm.py
+    |       |
+    |       +-- Gemma4ForConditionalGeneration
+    |
+    v
+_ModelRegistry
+    |
+    +-- architecture -> _LazyRegisteredModel
+    |
+    v
+模型架构注册完成
+
+
+二、模型解析阶段
+ModelConfig
+    |
+    +-- HF Config
+    |
+    +-- architectures
+    |
+    v
+_get_model_cls()
+    |
+    v
+ModelRegistry.resolve_model_cls()
+    |
+    v
+_LazyRegisteredModel.resolve()
+    |
+    v
+importlib.import_module()
+    |
+    v
+获取真实 Python Model Class
+
+
+三、模型实例化阶段
+GPUModelRunner.load_model()
+    |
+    v
+get_model()
+    |
+    v
+Model Class(...)
+    |
+    v
+构建模型网络结构
+    |
+    v
+加载模型权重
+
+
+四、模型执行阶段
+GPUModelRunner.execute_model()
+    |
+    v
+模型 Forward
+    |
+    v
+Gemma4ForConditionalGeneration.forward()
+    |
+    v
+Transformer Layers
+    |
+    v
+Logits / Sampling
+    |
+    v
+生成 Token
 ```
