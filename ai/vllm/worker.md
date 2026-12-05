@@ -185,6 +185,76 @@ Worker 初始化完成
 - `world_size` 表示通信组的进程总数。
 - 三者不能简单等同。
 
+````
+## 1. local_rank 计算
+
+**目的：为不同 DP 副本分配不同的本地 GPU 编号。**
+
+公式：
+
+`local_rank = 原始local_rank + DP_local_rank × TP × PP`
+
+示例：DP=2、TP=2、PP=2，每个 DP 副本占用 4 张 GPU。
+
+```text
+DP 0: GPU 0, 1, 2, 3
+DP 1: GPU 4, 5, 6, 7
+````
+
+| DP Local Rank | 原始 Rank | 最终 local_rank |
+| ------------- | ------- | ------------- |
+| 0             | 0\~3    | 0\~3          |
+| 1             | 0\~3    | 4\~7          |
+
+## **2. GPU Device ID 选择**
+
+**目的：将逻辑 GPU 编号转换为当前进程可见的 CUDA 设备编号。**
+
+三个概念：
+
+- Physical GPU ID：物理显卡编号。
+- Logical GPU ID：vLLM 分配的逻辑编号（`local_rank`）。
+- Visible Device ID：CUDA 进程可见的设备编号。
+
+示例：
+
+```
+CUDA_VISIBLE_DEVICES=6,2,4,7
+```
+
+| Visible Device ID | Physical GPU ID |
+| ----------------- | --------------- |
+| 0                 | 6               |
+| 1                 | 2               |
+| 2                 | 4               |
+| 3                 | 7               |
+
+假设 `local_rank=1`，最终绑定 `cuda:1`，实际使用物理 GPU 2。
+
+## **3. 核心流程**
+
+```
+DP / TP / PP
+     |
+     v
+计算 local_rank
+     |
+     v
+逻辑 GPU ID
+     |
+     v
+转换 Visible Device ID
+     |
+     v
+torch.device("cuda:X")
+     |
+     v
+绑定 GPU
+```
+
+**记忆：local_rank 决定分配哪个逻辑 GPU，Visible Device ID 决定实际使用哪个 CUDA 设备。**
+
+
 ### **3.3&#x20;**`load_model()`**：模型加载**
 
 ```
