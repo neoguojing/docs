@@ -657,3 +657,237 @@ mm_tensor_ipc='direct_rpc',
 allow_missing_mm_embeddings=False,
 mm_ipc_gpu_memory_gb=0.0))
 ```
+# **Gemma4-31B-it-AWQ-4bit 模型配置整理**
+
+从配置角度，可以将其分成 **6 个主要类别**：
+
+1. 模型基本信息
+2. 模型量化配置
+3. 文本模型架构
+4. Attention 与 RoPE 配置
+5. 视觉模型配置
+6. vLLM 推理运行配置
+
+其中最值得关注的是：**60 层文本模型、混合 Full/Sliding Attention、特殊层 KV Head 配置、AWQ 4bit 量化，以及多模态视觉编码器。**
+
+## **1. 模型基本信息（Model Metadata）**
+
+| 参数                        | 值                                | 含义                            |
+| ------------------------- | -------------------------------- | ----------------------------- |
+| `model_type`              | `gemma4`                         | 模型架构类型                        |
+| `architectures`           | `Gemma4ForConditionalGeneration` | HuggingFace 模型入口类             |
+| `model`                   | 本地 snapshot 路径                   | 模型权重所在目录                      |
+| `dtype`                   | `float16`                        | 文本模型默认计算数据类型                  |
+| `transformers_version`    | `5.23.0`                         | Transformers 配置版本             |
+| `max_position_embeddings` | `262144`                         | 模型架构支持的最大位置长度                 |
+| `vocab_size`              | `262144`                         | 词表大小                          |
+| `tie_word_embeddings`     | `true`                           | 输入 Embedding 与输出 LM Head 共享权重 |
+
+注意：`max_position_embeddings=262144` 是模型架构配置，不代表本次 vLLM 实际允许这么长的上下文。
+
+## **2. 量化配置（Quantization）**
+
+AWQ 4bit
+
+量化信息位于 `quantization_config`。
+
+| 参数                    | 值                    | 含义                 |
+| --------------------- | -------------------- | ------------------ |
+| `quant_method`        | `compressed-tensors` | vLLM 使用的量化格式管理方案   |
+| `format`              | `pack-quantized`     | 量化权重打包存储格式         |
+| `quantization_status` | `compressed`         | 权重处于压缩量化状态         |
+| `num_bits`            | `4`                  | 权重使用 4 bit 表示      |
+| `type`                | `int`                | 整数量化               |
+| `strategy`            | `group`              | Group-wise 分组量化    |
+| `group_size`          | `32`                 | 每组 32 个权重共享量化参数    |
+| `symmetric`           | `false`              | 非对称量化              |
+| `zp_dtype`            | `int8`               | Zero Point 使用 int8 |
+| `dynamic`             | `false`              | 静态量化配置             |
+
+**特殊参数：**
+
+`ignore`：指定不进行该量化处理的模块。
+
+从配置可以看出：
+
+- Vision Tower 的 27 层 Encoder 中，Attention 和 MLP 的 Linear 被排除。
+- `model.embed_vision.embedding_projection` 被排除。
+- `lm_head` 被排除。
+
+因此，不能简单认为整个多模态模型的所有权重都是 INT4。
+
+## **3. 文本模型架构（Text Model）**
+
+核心配置位于 `text_config`。
+
+### **3.1 模型规模与 Transformer 结构**
+
+| 参数                    | 值                   | 含义                         |
+| --------------------- | ------------------- | -------------------------- |
+| `hidden_size`         | 5376                | Transformer 隐藏层维度          |
+| `num_hidden_layers`   | 60                  | Transformer 层数             |
+| `intermediate_size`   | 21504               | FFN 中间层维度                  |
+| `num_attention_heads` | 32                  | 默认 Attention Query Head 数量 |
+| `num_key_value_heads` | 16                  | 默认 KV Head 数量              |
+| `head_dim`            | 256                 | 默认 Head 维度                 |
+| `hidden_activation`   | `gelu_pytorch_tanh` | FFN 激活函数                   |
+| `rms_norm_eps`        | `1e-6`              | RMSNorm 数值稳定参数             |
+| `enable_moe_block`    | `false`             | 未启用 MoE Block              |
+
+需要特别注意：
+
+`num_attention_heads=32`、`num_key_value_heads=16`、`head_dim=256` 是默认配置，不能代表所有层。
+
+### **3.2 Attention 类型**
+
+`layer_types` 定义了 60 层各自使用的 Attention 类型。
+
+| 参数                  | 值              | 含义                        |
+| ------------------- | -------------- | ------------------------- |
+| `layer_types`       | Sliding / Full | 每层 Attention 类型           |
+| `sliding_window`    | 1024           | Sliding Attention 的窗口大小   |
+| `use_cache`         | `true`         | 启用 KV Cache               |
+| `attention_bias`    | `false`        | Attention Linear 不使用 Bias |
+| `attention_dropout` | `0.0`          | Attention Dropout         |
+| `attention_k_eq_v`  | `true`         | 配置中 K/V 具有相同的相关结构         |
+
+60 层的分布：
+
+- Sliding Attention：50 层
+- Full Attention：10 层
+
+Full Attention 分布在第：
+
+`5、11、17、23、29、35、41、47、53、59` 层（从 0 开始）。
+
+其余层使用 Sliding Attention。
+
+**架构特点：** 大部分层使用局部窗口 Attention，周期性插入 Full Attention，以兼顾局部计算效率和全局信息交互。
+
+## **4. 特殊 Attention 与 KV 配置**
+
+这是该模型比较值得关注的部分，尤其是后续分析 vLLM KV Cache 分配时。
+
+`per_layer_config` 定义了部分特殊层的独立参数。
+
+| 层类型                | Head 数量 | KV Head 数量 | Head Dim |
+| ------------------ | ------- | ---------- | -------- |
+| 普通层                | 32      | 16         | 256      |
+| Full Attention 特殊层 | 32      | 4          | 512      |
+
+特殊层为：
+
+`05、11、17、23、29、35、41、47、53、59`
+
+也就是 10 个 Full Attention 层。
+
+这意味着：
+
+- 普通层采用 16 个 KV Heads。
+- 特殊层采用 4 个 KV Heads。
+- 特殊层的 Head Dim 从 256 增加到 512。
+
+另外，RoPE 配置也区分两种 Attention：
+
+| 参数                      | Full Attention | Sliding Attention |
+| ----------------------- | -------------- | ----------------- |
+| `rope_type`             | proportional   | default           |
+| `rope_theta`            | 1000000        | 10000             |
+| `partial_rotary_factor` | 0.25           | 未指定               |
+
+这说明两种 Attention 使用不同的 RoPE 配置。
+
+## **5. 视觉模型配置（Vision Model）**
+
+视觉模型配置位于 `vision_config`。
+
+| 参数                             | 值               | 含义                     |
+| ------------------------------ | --------------- | ---------------------- |
+| `model_type`                   | `gemma4_vision` | 视觉模型类型                 |
+| `hidden_size`                  | 1152            | 视觉隐藏层维度                |
+| `num_hidden_layers`            | 27              | Vision Transformer 层数  |
+| `num_attention_heads`          | 16              | Attention Head 数量      |
+| `num_key_value_heads`          | 16              | KV Head 数量             |
+| `head_dim`                     | 72              | Head 维度                |
+| `intermediate_size`            | 4304            | FFN 中间层维度              |
+| `patch_size`                   | 16              | 图像 Patch 大小            |
+| `default_output_length`        | 280             | 默认图像输出 Soft Tokens 数量  |
+| `vision_soft_tokens_per_image` | 280             | 每张图像对应的 Soft Tokens 数量 |
+| `max_position_embeddings`      | 131072          | 视觉位置编码长度               |
+| `dtype`                        | `bfloat16`      | 视觉模型数据类型               |
+
+注意：
+
+这里的 Vision Encoder 与 Text Transformer 是两套不同的网络结构。
+
+大致处理关系：
+
+```
+输入图像
+   |
+   v
+Vision Patch Embedding
+   |
+   v
+Vision Transformer (27 Layers)
+   |
+   v
+Vision Projection
+   |
+   v
+280 Vision Soft Tokens
+   |
+   v
+Text Model (60 Layers)
+```
+
+## **6. vLLM 推理运行配置（Runtime）**
+
+这一部分不是模型本身的架构，而是本次启动 vLLM 时的运行参数。
+
+| 参数                       | 值                    | 含义                    |
+| ------------------------ | -------------------- | --------------------- |
+| `runner`                 | `auto`               | 自动选择执行类型              |
+| `model_impl`             | `auto`               | 自动选择模型实现              |
+| `max_model_len`          | 16000                | 本次最大上下文长度             |
+| `quantization`           | `compressed-tensors` | 使用的量化实现               |
+| `dtype`                  | `float16`            | 默认模型计算数据类型            |
+| `enforce_eager`          | `false`              | 允许使用 CUDA Graph 等执行优化 |
+| `disable_sliding_window` | `false`              | 不禁用 Sliding Attention |
+| `disable_cascade_attn`   | `true`               | 禁用 Cascade Attention  |
+| `max_logprobs`           | 20                   | 最大 Logprobs 返回数量      |
+| `seed`                   | 0                    | 随机种子                  |
+| `served_model_name`      | `debug-model`        | API 对外暴露的模型名称         |
+
+### **多模态运行配置**
+
+| 参数                        | 值         | 含义                  |
+| ------------------------- | --------- | ------------------- |
+| `language_model_only`     | `false`   | 不仅运行语言模型            |
+| `limit_per_prompt.video`  | `0`       | 禁止输入视频              |
+| `mm_processor_cache_gb`   | `4.0`     | 多模态处理缓存容量           |
+| `mm_processor_cache_type` | `lru`     | LRU 缓存策略            |
+| `mm_hasher_algorithm`     | `blake3`  | 多模态缓存 Hash 算法       |
+| `mm_encoder_tp_mode`      | `weights` | 多模态 Encoder 的 TP 模式 |
+
+## **7. 配置分类总表**
+
+| 大类           | 核心参数                                                  | 主要作用              |
+| ------------ | ----------------------------------------------------- | ----------------- |
+| 模型基本信息       | `architectures`、`model_type`、`dtype`                  | 确定模型类型及基础属性       |
+| 量化配置         | `num_bits`、`group_size`、`quant_method`                | 决定权重压缩与量化方式       |
+| 文本模型         | `hidden_size`、`num_hidden_layers`、`intermediate_size` | 定义 Transformer 主体 |
+| Attention    | `layer_types`、`num_attention_heads`、`sliding_window`  | 定义注意力结构           |
+| KV Cache     | `num_key_value_heads`、`head_dim`、`per_layer_config`   | 决定各层 KV 的维度结构     |
+| RoPE         | `rope_parameters`                                     | 定义位置编码方式          |
+| 视觉模型         | `vision_config`、`patch_size`、`default_output_length`  | 定义视觉编码器           |
+| vLLM Runtime | `max_model_len`、`enforce_eager`、`quantization`        | 控制推理执行行为          |
+| 多模态          | `multimodal_config`                                   | 控制图像、视频等输入处理      |
+
+**后续分析 vLLM 源码时，建议重点关注以下三个配置入口：**
+
+1. `text_config`：决定文本模型的层结构、Attention 类型和 KV Cache 维度。
+2. `quantization_config`：决定权重加载时如何进行量化格式解析和加载。
+3. `vision_config`：决定视觉模型的结构，以及多模态模型如何处理图像输入。
+
+特别是 `per_layer_config`，它意味着 **KV Cache 不能简单地按照所有层使用相同 Head Dim 和 KV Head 数量来理解**。在分析 `KVCacheSpec`、KV Cache 分配和底层 Tensor Layout 时，需要考虑不同层的配置差异。
