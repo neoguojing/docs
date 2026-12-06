@@ -5,6 +5,9 @@
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/default_loader.py
 - /home/neo/workspace/vllm/vllm/model_executor/models/gemma4_mm.py
 - /home/neo/workspace/vllm/vllm/model_executor/models/gemma4.py
+- /home/neo/workspace/vllm/vllm/model_executor/layers/vocab_parallel_embedding.py
+- /home/neo/workspace/vllm/vllm/model_executor/layers/linear.py
+- /home/neo/workspace/vllm/vllm/model_executor/layers/layernorm.py
 - vllm.model_executor.models: 内置支持的模型定义路径
 ```
 JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 Kernel 源码可以针对不同 dtype、shape、GPU 架构等配置编译出不同版本。JitWarmupRegistry 就是提前收集这些编译需求，避免正式推理时再临时编译。
@@ -61,28 +64,28 @@ Gemma4Model
 ├── embed_tokens
 │
 ├── PLE
-│   ├── embed_tokens_per_layer
-│   ├── per_layer_model_projection
-│   ├── per_layer_projection_norm
+│   ├── embed_tokens_per_layer： VocabParallelEmbedding() 支持tp模式处理
+│   ├── per_layer_model_projection： ColumnParallelLinear（）
+│   ├── per_layer_projection_norm ： RMSNorm（）
 │   └── Scale Buffers
 │
-├── layers
+├── layers 
 │   ├── Gemma4DecoderLayer[0]
 │   ├── Gemma4DecoderLayer[1]
 │   ├── ...
 │   └── Gemma4DecoderLayer[N-1]
 │
-├── norm
+├── norm： RMSNorm 
 │
-├── self_decoder
+├── self_decoder ： make_layers Gemma4SelfDecoderLayers
 │   └── 前 K 层
 │
-├── cross_decoder
+├── cross_decoder Gemma4CrossDecoderLayers 
 │   └── 后 N-K 层
 │
-├── Fast Prefill Buffers
+├── Fast Prefill Buffers： CUDA Graph 对执行过程中内存地址的稳定性有要求。
 │
-└── make_empty_intermediate_tensors
+└── make_empty_intermediate_tensors： Pipeline Parallel 数据传递
 
 Gemma4ForCausalLM
 │
