@@ -4,6 +4,7 @@
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/sample/sampler.py
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/default_loader.py
 - /home/neo/workspace/vllm/vllm/model_executor/models/gemma4_mm.py
+- /home/neo/workspace/vllm/vllm/model_executor/models/gemma4.py
 - vllm.model_executor.models: 内置支持的模型定义路径
 ```
 JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 Kernel 源码可以针对不同 dtype、shape、GPU 架构等配置编译出不同版本。JitWarmupRegistry 就是提前收集这些编译需求，避免正式推理时再临时编译。
@@ -39,7 +40,8 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - - - - - - vllm.model_executor.models.gemma4_mm.Gemma4ForConditionalGeneration 获取类的type
 - - - - - - - Gemma4ForConditionalGeneration() : 初始化
 - - - - - - - - init_vllm_registered_model()
-- - - - - - - - - 
+- - - - - - - - - initialize_model:  vllm.model_executor.models.gemma4.Gemma4ForCausalLM
+                - Gemma4ForCausalLM()
 - - - - - BaseModelLoader.load_weights
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
