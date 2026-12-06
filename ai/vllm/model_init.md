@@ -155,7 +155,7 @@ Gemma4ForConditionalGeneration
 
 ## PLE
 ## **1. PLE：Per-Layer Embeddings**
-
+### 增加参数的同时，增加模型的表达能力
 **概念：** PLE 为每个 Decoder Layer 提供额外的层专属输入，与主干 Hidden States 融合，补充当前层的特征信息。
 
 ### **1.1 PLE 输入生成**
@@ -258,7 +258,7 @@ Linear: 5376 -> 256          |
 ## YCOC
  
 ## **2. Self Decoder 与 Cross Decoder**
-
+Cross Decoder / YOCO：减少 KV Cache 的重复存储
 **概念：** 两者的主要区别是 KV Cache 的生成方式。
 
 | 类型            | Q    | K/V   | KV Cache |
