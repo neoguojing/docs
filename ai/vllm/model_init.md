@@ -8,6 +8,7 @@
 - /home/neo/workspace/vllm/vllm/model_executor/layers/vocab_parallel_embedding.py
 - /home/neo/workspace/vllm/vllm/model_executor/layers/linear.py
 - /home/neo/workspace/vllm/vllm/model_executor/layers/layernorm.py
+- /home/neo/workspace/vllm/vllm/model_executor/models/utils.py
 - vllm.model_executor.models: 内置支持的模型定义路径
 ```
 JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 Kernel 源码可以针对不同 dtype、shape、GPU 架构等配置编译出不同版本。JitWarmupRegistry 就是提前收集这些编译需求，避免正式推理时再临时编译。
@@ -152,7 +153,156 @@ Gemma4ForConditionalGeneration
         └── lm_head
 ```
 
+## PLE
+## **1. PLE：Per-Layer Embeddings**
 
+**概念：** PLE 为每个 Decoder Layer 提供额外的层专属输入，与主干 Hidden States 融合，补充当前层的特征信息。
+
+### **1.1 PLE 输入生成**
+
+```
+Token IDs
+   |
+   v
+embed_tokens_per_layer
+   |
+   v
+PLE Embeddings [Batch, Seq, Layers, 256]
+
+Hidden States [Batch, Seq, 5376]
+   |
+   v
+per_layer_model_projection
+5376 -> Layers × 256
+   |
+   v
+per_layer_projection_norm
+   |
+   v
+与 PLE Embeddings 融合
+   |
+   v
+PLE Inputs [Batch, Seq, Layers, 256]
+```
+
+### **1.2 Decoder Layer 内的 PLE 融合**
+
+每一层取出属于自己的 PLE Input，与主干 Hidden States 融合：
+
+```
+                       PLE Inputs
+                 [Batch, Seq, Layers, 256]
+                            |
+                            | 取当前 layer_idx
+                            v
+                    PLE Input [256]
+                            |
+                            |
+Hidden States                |
+[5376]                       |
+    |                        |
+    v                        |
+per_layer_input_gate         |
+Linear: 5376 -> 256          |
+    |                        |
+    v                        |
+   GELU                      |
+    |                        |
+    +-----------+------------+
+                |
+                v
+        Element-wise Mul (×)
+                |
+                v
+       per_layer_projection
+          Linear: 256 -> 5376
+                |
+                v
+       post_per_layer_input_norm
+             RMSNorm
+                |
+                v
+          Residual Add <------- Hidden States
+                |
+                v
+       Updated Hidden States [5376]
+```
+
+### **1.3 核心变量与维度**
+
+| 变量 / 模块                     | 输入维度        | 输出维度        | 作用               |
+| --------------------------- | ----------- | ----------- | ---------------- |
+| `per_layer_inputs`          | —           | `[N, 256]`  | 当前层 PLE 输入       |
+| `hidden_states`             | `[N, 5376]` | `[N, 5376]` | Transformer 主干输入 |
+| `per_layer_input_gate`      | 5376        | 256         | 生成 PLE Gate      |
+| `GELU`                      | 256         | 256         | Gate 激活          |
+| Element-wise Mul            | 256 × 256   | 256         | Gate 与 PLE 相乘    |
+| `per_layer_projection`      | 256         | 5376        | 投影回主干维度          |
+| `post_per_layer_input_norm` | 5376        | 5376        | RMSNorm          |
+| Residual Add                | 5376 + 5376 | 5376        | 融合回主干            |
+
+其中 `N = Batch × Seq`，表格中的维度省略了 Batch 和 Seq 维度。
+
+**核心公式：**
+
+\\[ H' = H + \operatorname{RMSNorm} \left(W_o(\operatorname{GELU}(W_g H)\odot P)\right) \\]
+
+- \\(H\\)：主干 Hidden States，维度 5376。
+- \\(P\\)：当前层 PLE Input，维度 256。
+- \\(W_g\\)：Gate 投影，5376 → 256。
+- \\(W_o\\)：PLE 输出投影，256 → 5376。
+- \\(H'\\)：融合后的 Hidden States，维度 5376。
+
+**注意：** 这里描述的是 PLE 已启用时的计算过程。当前 Gemma4 配置 `hidden_size_per_layer_input=0`，因此这条 PLE 融合支路实际关闭。
+
+## YCOC
+ 
+## **2. Self Decoder 与 Cross Decoder**
+
+**概念：** 两者的主要区别是 KV Cache 的生成方式。
+
+| 类型            | Q    | K/V   | KV Cache |
+| ------------- | ---- | ----- | -------- |
+| Self Decoder  | 自己计算 | 自己计算  | 自己生成     |
+| Cross Decoder | 自己计算 | 复用前面层 | 共享 KV    |
+
+```
+Self Decoder
+Layer 0 → Layer 1 → ... → Layer N
+  生成 KV      生成 KV
+
+Cross Decoder
+Layer N+1 → Layer N+2 → ...
+  自己计算 Q，复用前面层的 KV
+```
+
+Cross Decoder 不是传统 Encoder-Decoder 的 Cross Attention，而是 YOCO 结构中的跨层 KV 复用。
+
+**代码如何划分？**
+
+```
+first_kv_shared_layer_idx = num_hidden_layers - num_kv_shared_layersself_decoder = layers[:first_kv_shared_layer_idx]cross_decoder = layers[first_kv_shared_layer_idx:]
+```
+
+例如：60 层模型，共享 KV 的层数为 20：
+
+- Self Decoder：Layer 0～39
+- Cross Decoder：Layer 40～59
+
+## **3. 当前 Gemma4 配置**
+
+| 配置                            | 当前值 | 结果                |
+| ----------------------------- | --- | ----------------- |
+| `num_hidden_layers`           | 60  | 60 层              |
+| `num_kv_shared_layers`        | 0   | 全部属于 Self Decoder |
+| `hidden_size_per_layer_input` | 0   | PLE 关闭            |
+
+因此，当前模型实际情况是：
+
+- **PLE：** 不启用。
+- **Self Decoder：** 60 层。
+- **Cross Decoder：** 0 层。
+- **KV 跨层共享：** 不启用。
 ```
 
 ## 模型预注册
