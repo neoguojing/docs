@@ -8,6 +8,7 @@
 - /home/neo/workspace/vllm/vllm/model_executor/layers/vocab_parallel_embedding.py
 - /home/neo/workspace/vllm/vllm/model_executor/layers/linear.py
 - /home/neo/workspace/vllm/vllm/model_executor/layers/layernorm.py
+- /home/neo/workspace/vllm/vllm/model_executor/layers/attention/attention.py
 - /home/neo/workspace/vllm/vllm/model_executor/models/utils.py
 - vllm.model_executor.models: 内置支持的模型定义路径
 ```
@@ -47,6 +48,14 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - - - - - - - - initialize_model:  vllm.model_executor.models.gemma4.Gemma4ForCausalLM
                 - Gemma4ForCausalLM() 组装语言模型（Transformer、LM Head、Logits、MoE 信息）
                 - - Gemma4Model() 创建 Transformer 主体，包括 Embedding、Decoder Layers、PLE、YOCO 和 Norm
+                  - - self.self_decoder = Gemma4SelfDecoderLayers：将 Embedding、PLE 和 Self Decoder Layer 组织成一个编译执行单元
+                    - Gemma4DecoderLayer：它把 Attention、MLP、MoE、PLE 和各类 LayerNorm 组合在一起
+                    - - self.self_attn = Gemma4Attention
+                      - - QKVParallelLinear： Q/K/V 权重组织 GQA 的 Head 分配 Tensor Parallel 切分
+                        - RowParallelLinear： 按照输入维度切分，并在需要时进行跨 GPU 结果归约
+                        - class Attention(nn.Module, AttentionLayerBase):
+                        - - get_attn_backend
+                      -  self.mlp = Gemma4MLP
 - - - - - BaseModelLoader.load_weights
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
@@ -57,8 +66,182 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - initialize_model
 
+```
+get_attn_backend()
+    |
+    +-- head_size
+    +-- dtype
+    +-- kv_cache_dtype
+    +-- use_mla
+    +-- has_sink
+    +-- use_mm_prefix
+    +-- use_per_head_quant_scales
+    +-- attn_type
+    +-- has_sliding_window
+             |
+             v
+       AttentionBackend
+```
+
 
 ```
+Gemma4Attention：
+                       Input Hidden States
+                    [B, S, hidden_size]
+                              |
+              hidden_size = config.hidden_size
+                              |
+                 ┌────────────┴────────────┐
+                 |                         |
+          普通 Attention 层           KV Sharing 层
+                 |                         |
+          QKVParallelLinear          ColumnParallelLinear
+                 |                         |
+           ┌─────┼─────┐                   Q
+           |     |     |                   |
+           Q     K     V                  Q Norm
+           |     |     |                   |
+           |     |     |                   |
+           |     K Norm                   |
+           |     |     |                   |
+           |     V Norm                   |
+           |     |     |                   |
+           └─────┼─────┘                   |
+                 |                         |
+                 └────────────┬────────────┘
+                              |
+                         Q Norm / K Norm
+                         V Norm (普通层)
+                              |
+                              v
+                            RoPE
+                     ┌────────┴────────┐
+                     |                 |
+                     Q                 K
+                     |                 |
+                     |                 |
+              rope_parameters    rope_parameters
+              max_position       max_position
+                     |                 |
+                     └────────┬────────┘
+                              |
+                              v
+                         Attention
+                    ┌───────────────────┐
+                    │                   │
+                    │  Q × K^T          │
+                    │      |            │
+                    │   Scaling=1.0     │
+                    │      |            │
+                    │   Softmax        │
+                    │      |            │
+                    │   × V            │
+                    │                   │
+                    └───────────────────┘
+                              |
+                              |
+                    Attention Output
+                 [B, S, num_heads × head_dim]
+                              |
+                              v
+                       O Projection
+                     RowParallelLinear
+                              |
+                     hidden_size 输出维度
+                              |
+                              v
+                       Output Hidden States
+                       [B, S, hidden_size]
+
+Gemma4DecoderLayer
+输入
+  |
+  +------------------------------------------+
+  |                                          |
+  v                                          v
+hidden_states                         per_layer_input
+[B, H]                                [B, D]
+  |                                          |
+  |                                          |
+  v                                          v
+input_layernorm                    per_layer_input_gate
+  |                                    H -> D
+  |                                          |
+  |                                          v
+  |                                  Gate / Gating
+  |                                          |
+  |                                          v
+  |                                  per_layer_projection
+  |                                      D -> H
+  |                                          |
+  |                                          v
+  |                                post_per_layer_input_norm
+  |                                          |
+  |                                          |
+  |                                          v
+  |                                  PLE 输出 [B, H]
+  |                                          |
+  |                                          |
+  v                                          |
+Gemma4Attention                               |
+  |                                          |
+  v                                          |
+post_attention_layernorm                     |
+  |                                          |
+  +-------------------+----------------------+
+                      |
+                      v
+                  残差 / 融合
+                      |
+                      v
+             pre_feedforward_layernorm
+                      |
+                      v
+                  Gemma4MLP
+                      |
+                      v
+             post_feedforward_layernorm
+                      |
+                      v
+                 残差连接
+                      |
+                      v
+                  输出 Hidden States
+
+
+make_layers(num_hidden_layers, layer_fn, prefix)
+                  |
+                  v
+       获取当前 PP Rank 信息
+                  |
+                  v
+       get_pp_indices(...)
+                  |
+                  v
+       start_layer, end_layer
+                  |
+                  v
+       构建 ModuleList
+                  |
+       +----------+----------+
+       |          |          |
+       v          v          v
+  前置占位层   当前 Rank 层   后置占位层
+  PPMissing   layer_fn()    PPMissing
+       |          |          |
+       |          v          |
+       |      get_offloader  |
+       |      .wrap_modules  |
+       |      卸载到CPu等
+       |          |          |
+       +----------+----------+
+                  |
+                  v
+          torch.nn.ModuleList
+                  |
+                  v
+       返回 start_layer、end_layer、
+              modules
 
 Gemma4Model
 │
