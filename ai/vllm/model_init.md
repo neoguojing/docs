@@ -57,6 +57,9 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
                         - - get_attn_backend
                       -  self.mlp = Gemma4MLP
 - - - - - BaseModelLoader.load_weights
+        - - Gemma4ForConditionalGeneration.load_weights
+          - AutoWeightsLoader.load_weights
+          - - AutoWeightsLoader._load_module： 递归调用，解析每层，子模块也有自己的权重加载函数
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
 - - - - self.model_state = init_model_state ModelState
@@ -65,6 +68,60 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - current_platform.update_block_size_for_backend(self.vllm_config) ： 根新blocksize
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - initialize_model
+
+```
+child_modules = {'vision_tower': Gemma4VisionModel(
+ (patch_embedder): Gemma4VisionPatchEmbedder(
+ (input_proj): R... )
+ )
+ (pooler): Gemma4VisionPooler()
+ ),
+'embed_vision': Gemma4MultimodalEmbedder(
+ (embedding_pre_projection_norm): RMSNorm(hidden_size=1152...=1152,
+output_features=5376,
+bias=False)
+ ), 'language_model': Gemma4ForCausalLM(
+ (model): Gemma4Model(
+ (embed_tokens): VocabParallelEmbedding...62144,
+scale=1.0,
+logits_as_input=False)
+ )}
+
+Root
+ |
+ +-- language_model
+        |
+        +-- model
+        |    |
+        |    +-- embed_tokens
+        |    |      |
+        |    |      +-- weight
+        |    |             |
+        |    |             v
+        |    |         _load_param()
+        |    |
+        |    +-- layers
+        |         |
+        |         +-- 0
+        |         |    |
+        |         |    +-- self_attn
+        |         |    |      |
+        |         |    |      +-- qkv_proj
+        |         |    |      +-- o_proj
+        |         |    |
+        |         |    +-- mlp
+        |         |           |
+        |         |           +-- gate_up_proj
+        |         |
+        |         +-- 1 ...
+        |
+        +-- lm_head
+               |
+               +-- weight
+                      |
+                      v
+                  _load_param()
+```
 
 ```
 get_attn_backend()
