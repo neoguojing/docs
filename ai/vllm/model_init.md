@@ -38,10 +38,11 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - - - - - initialize_model: /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - - - - - - - get_model_architecture： 依据model_config.model（模型名称），model_config.hf_config.architectures=Gemma4ForConditionalGeneration 等hash值，在
 - - - - - - - vllm.model_executor.models.gemma4_mm.Gemma4ForConditionalGeneration 获取类的type
-- - - - - - - Gemma4ForConditionalGeneration() : 初始化
+- - - - - - - Gemma4ForConditionalGeneration() : 初始化 组装多模态模型（Vision、Audio、Language）
 - - - - - - - - init_vllm_registered_model()
 - - - - - - - - - initialize_model:  vllm.model_executor.models.gemma4.Gemma4ForCausalLM
-                - Gemma4ForCausalLM()
+                - Gemma4ForCausalLM() 组装语言模型（Transformer、LM Head、Logits、MoE 信息）
+                - - Gemma4Model() 创建 Transformer 主体，包括 Embedding、Decoder Layers、PLE、YOCO 和 Norm
 - - - - - BaseModelLoader.load_weights
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
@@ -51,8 +52,61 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - - current_platform.update_block_size_for_backend(self.vllm_config) ： 根新blocksize
 - /home/neo/workspace/vllm/vllm/model_executor/model_loader/utils.py
 - initialize_model
+
+
 ```
-```
+
+Gemma4Model
+│
+├── embed_tokens
+│
+├── PLE
+│   ├── embed_tokens_per_layer
+│   ├── per_layer_model_projection
+│   ├── per_layer_projection_norm
+│   └── Scale Buffers
+│
+├── layers
+│   ├── Gemma4DecoderLayer[0]
+│   ├── Gemma4DecoderLayer[1]
+│   ├── ...
+│   └── Gemma4DecoderLayer[N-1]
+│
+├── norm
+│
+├── self_decoder
+│   └── 前 K 层
+│
+├── cross_decoder
+│   └── 后 N-K 层
+│
+├── Fast Prefill Buffers
+│
+└── make_empty_intermediate_tensors
+
+Gemma4ForCausalLM
+│
+├── model: Gemma4Model
+│   ├── embed_tokens
+│   ├── layers
+│   │   ├── Gemma4DecoderLayer
+│   │   │   ├── self_attn
+│   │   │   ├── moe / mlp
+│   │   │   └── norms
+│   │   └── ...
+│   └── norm
+│
+├── lm_head: ParallelLMHead: 将 Transformer 最终输出的 Hidden States 转换成词表维度的 Logits
+---- 重点： ParallelLMHead 如何与 Tensor Parallel 配合，而不是只看普通 Linear 的矩阵乘法。
+│
+├── logits_processor: LogitsProcessor: 作用：处理 Language Model 最终产生的 Logits。
+│
+└── MoE metadata
+    ├── moe_layers
+    ├── num_moe_layers
+    ├── num_logical_experts
+    ├── num_physical_experts
+    └── num_routed_experts
 
 Gemma4ForConditionalGeneration.__init__
     │
