@@ -1,3 +1,4 @@
+- /home/neo/workspace/vllm/vllm/v1/worker/gpu/model_states/default.py
 - EngineCoreProc.run_busy_loop
 - - EngineCoreProc._process_engine_step
 - - EngineCore.step_with_batch_queue
@@ -7,8 +8,38 @@
 - - - - - WorkerWrapperBase.execute_model
 - - - - - - self._apply_mm_cache
 - - - - - - Worker(WorkerBase).execute_model
-- - - - - - - GPUModelRunner.execute_model
+          - GPUModelRunner.execute_model
+            - finish_requests(scheduler_output)
+            - free_states(scheduler_output)
+            - add_requests(scheduler_output)
+            - update_requests(scheduler_output)
+            - block_tables.apply_staged_writes()
+            - prepare_inputs(scheduler_output)
+            - prepare_attn(input_batch)
+            - - self.block_tables.gather_block_tables
+              - self.block_tables.compute_slot_mappings
+            - model_state.preprocess_state(input_batch)
+            - build_slot_mappings_by_layer(...)
+            - DefaultModelState.prepare_attn(...) 
+            - model_state.prepare_inputs(...)
+            - set_forward_context(...)
+            - kv_connector.pre_forward(...)
+            - self.model(**model_inputs)/self.cudagraph_manager.run_fullgraph
+            - - CudaGraphManager.run_fullgraph
+              - - self.graphs[desc].replay()
+            - kv_connector.finish_forward()
+            - 保存 ExecuteModelState
 
+
+## TODO
+- StagedWriteTensor
+- BlockTables
+
+
+## GPUModelRunner
+- self.req_states = RequestState
+-  self.model_state.
+-  self.block_tables.append_block_ids
 ```
 Worker.execute_model(scheduler_output)
         |
