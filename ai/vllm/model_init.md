@@ -10,6 +10,7 @@
 - /home/neo/workspace/vllm/vllm/model_executor/layers/layernorm.py
 - /home/neo/workspace/vllm/vllm/model_executor/layers/attention/attention.py
 - /home/neo/workspace/vllm/vllm/model_executor/models/utils.py
+- /home/neo/workspace/vllm/vllm/model_executor/model_loader/weight_utils.py
 - vllm.model_executor.models: 内置支持的模型定义路径
 ```
 JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 Kernel 源码可以针对不同 dtype、shape、GPU 架构等配置编译出不同版本。JitWarmupRegistry 就是提前收集这些编译需求，避免正式推理时再临时编译。
@@ -60,6 +61,8 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
         - - Gemma4ForConditionalGeneration.load_weights
           - AutoWeightsLoader.load_weights
           - - AutoWeightsLoader._load_module： 递归调用，解析每层，子模块也有自己的权重加载函数
+            - - Gemma4Model.load_weights
+              - default_weight_loader : weight_loader(param, loaded_weight) 执行参数复制
 - - - - - BaseModelLoader.process_weights_after_loading
 - - - - - return model.eval()
 - - - - self.model_state = init_model_state ModelState
@@ -70,6 +73,9 @@ JIT Kernel 可以理解为 GPU 上动态生成的专用计算程序。相同的 
 - initialize_model
 
 ```
+ weights: Iterable[tuple[str, torch.Tensor] ： checkpoint 权重 格式 ：'embed_tokens.weight': tensor[]
+self.named_parameters() ： tuple["embed_tokens.weight", Parameter] 格式：
+self.named_buffers() ： 模型注册的非训练状态 Tensor，也可以被加载:tuple[str, Tensor]
 child_modules = {'vision_tower': Gemma4VisionModel(
  (patch_embedder): Gemma4VisionPatchEmbedder(
  (input_proj): R... )
@@ -86,6 +92,33 @@ bias=False)
 scale=1.0,
 logits_as_input=False)
  )}
+
+Gemma4ForConditionalGeneration
+        |
+        | load_weights()
+        v
+     _load_module()
+        |
+        +-- vision_tower
+        |      |
+        |      +-- 自定义 load_weights 或递归
+        |
+        +-- embed_vision
+        |      |
+        |      +-- 自定义 load_weights 或递归
+        |
+        +-- language_model
+               |
+               +-- 自定义 load_weights 或递归
+                      |
+                      v
+                  _load_param()
+                      |
+                      v
+                 weight_loader
+                      |
+                      v
+                 Tensor 写入
 
 Root
  |
