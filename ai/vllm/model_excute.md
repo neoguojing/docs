@@ -23,7 +23,7 @@
               -  2. 协调 Data Parallel（DP）各个 Rank：确保所有 DP Rank 使用兼容的 Batch Shape，必要时统一 Padding，避免不同 Rank 执行不同形状的 CUDA Graph。
             - prepare_inputs(scheduler_output)
             - prepare_attn(input_batch)
-            - - self.block_tables.gather_block_tables
+            - - self.block_tables.gather_block_tables：根据当前 Batch 的 Request 索引，从全局 Block Tables 中收集对应 Request 的 KV Cache Block 映射，组成 Batch 级 Block Tables，并将 Padding 行清零
               - self.block_tables.compute_slot_mappings
             - model_state.preprocess_state(input_batch)
             - build_slot_mappings_by_layer(...)
