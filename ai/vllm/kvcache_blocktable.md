@@ -474,3 +474,120 @@ Attention 根据 Block ID 定位 KV Cache
 ```
 
 注意：这里的 Block ID 是 KV Cache 的逻辑 Block 映射编号，不是 KV Tensor 中直接的物理内存地址。
+
+
+## **compute_slot_mappings()**
+
+**作用：** 根据 Request 的 `Block Table` 和 Token 的 `positions`，计算每个 Token 在 KV Cache 中的写入位置（Slot ID）。
+
+### **1. 输入输出示例**
+
+假设：
+
+- Request A：3 个 Token，positions `[5,6,7]`
+- Request B：2 个 Token，positions `[8,9]`
+- `block_sizes = kernel_block_sizes = 4`
+- `CP_SIZE = 1`
+
+```
+输入：
+
+idx_mapping     = [0, 1]
+query_start_loc = [0, 3, 5]
+positions       = [5, 6, 7, 8, 9]
+
+Block Tables:
+A -> [10, 11, 12]
+B -> [20, 21, 22]
+
+                |
+                v
+       compute_slot_mappings()
+                |
+                v
+输出：
+
+slot_mappings = [45, 46, 47, 88, 89]
+```
+
+### **2. 核心计算**
+
+```
+block_indices = positions // kernel_block_sizeblock_offsets = positions % kernel_block_sizeblock_numbers = block_table[req_idx][block_indices]slot_ids = block_numbers * kernel_block_size + block_offsets
+```
+
+计算公式：
+
+\\[ SlotID = BlockID \times KernelBlockSize + BlockOffset \\]
+
+例如 Request A 的 position=5：
+
+```
+block_index  = 5 // 4 = 1
+block_offset = 5 % 4  = 1
+
+BlockTable[A][1] = 11
+
+SlotID = 11 * 4 + 1 = 45
+```
+
+### **3. 执行流程**
+
+```
+idx_mapping + query_start_loc
+              |
+              v
+       定位 Request
+              |
+              v
+       读取 positions
+              |
+              v
+      计算 Block Index
+              |
+              v
+       查询 Block Table
+              |
+              v
+       计算 Slot ID
+              |
+              v
+       写入 slot_mappings
+```
+
+### **4. 关键参数**
+
+| 参数                     | 作用                      |
+| ---------------------- | ----------------------- |
+| `idx_mapping`          | Batch 到全局 Request 的索引映射 |
+| `query_start_loc`      | 每个 Request 的 Token 范围   |
+| `positions`            | Token 在序列中的位置           |
+| `block_table_ptrs`     | Request 对应的 KV Block 映射 |
+| `block_sizes`          | KV Cache 逻辑 Block Size  |
+| `kernel_block_sizes`   | Kernel 寻址使用的 Block Size |
+| `slot_mapping_enabled` | 是否启用 Slot Mapping       |
+| `num_tokens_padded`    | 输出 Slot Mapping 的长度     |
+
+### **5. 特殊处理**
+
+- **Context Parallelism**：根据 `cp_rank` 将 Token 分配到不同 Rank，非本地 Token 的 Slot 设置为 `-1`。
+- **Padding**：将实际 Token 之后的 Slot 设置为 `-1`，避免 CUDA Graph 复用 Buffer 时残留旧 Slot ID。
+
+### **6. 与 KV Cache 的关系**
+
+```
+Block Table
+    |
+    | 确定 Request 使用哪些 Block
+    v
+compute_slot_mappings()
+    |
+    | 确定每个 Token 写入哪个 Slot
+    v
+slot_mappings
+    |
+    v
+K、V 写入 KV Cache
+```
+
+**记住：** `gather_block_tables()` 负责收集 Block 映射；`compute_slot_mappings()` 负责计算 Token 对应的 KV Cache 写入位置。二者都不负责实际分配或写入 KV Cache。
