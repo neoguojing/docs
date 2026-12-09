@@ -591,3 +591,72 @@ K、V 写入 KV Cache
 ```
 
 **记住：** `gather_block_tables()` 负责收集 Block 映射；`compute_slot_mappings()` 负责计算 Token 对应的 KV Cache 写入位置。二者都不负责实际分配或写入 KV Cache。
+
+`slot_mappings[group_idx, token_idx]` 的值是 **Slot Index（槽位索引）**，既不是 Block ID，也不是 GPU 内存指针。
+
+它是一个整数，用于定位 Token 在 KV Cache 中的写入位置。
+
+### **1. Slot Index 如何计算？**
+
+假设：
+
+- `block_size = 16`
+- Token 对应的逻辑 Block 在物理 Block Table 中映射为 `block_id = 5`
+- Token 在 Block 内的偏移量为 `offset = 3`
+
+那么：
+
+\\[ slot\\\_index = block\\\_id \times block\\\_size + offset \\]
+
+\\[ = 5 \times 16 + 3 = 83 \\]
+
+因此：
+
+```
+slot_mappings[group_idx, token_idx] = 83
+```
+
+### **2. 三者的区别**
+
+| 概念           | 示例      | 含义                 |
+| ------------ | ------- | ------------------ |
+| Block ID     | 5       | 物理 KV Block 编号     |
+| Block Offset | 3       | Token 在 Block 内的位置 |
+| Slot Index   | 83      | KV Cache 中的槽位索引    |
+| GPU Pointer  | 0x7f... | 实际 GPU 内存地址        |
+
+### **3. 内存定位关系**
+
+```
+Token
+  |
+  v
+Block Table
+  |
+  | 查找物理 Block ID
+  v
+block_id = 5
+  |
+  +------ block_size = 16
+  |
+  +------ token_offset = 3
+  |
+  v
+slot_index = 5 * 16 + 3
+           = 83
+  |
+  v
+KV Cache Tensor
+  |
+  v
+根据 Slot Index 计算实际内存地址
+  |
+  v
+GPU Memory Pointer
+```
+
+### **4. 关键理解**
+
+`slot_mappings` 是 CPU/GPU 执行过程中使用的索引映射数据，并不直接保存 GPU 指针。
+
+**一句话：Block ID 定位 Block，Offset 定位 Block 内位置，Slot Index 将两者合并，最终用于定位 KV Cache 的写入位置。**
