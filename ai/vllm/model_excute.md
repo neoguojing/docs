@@ -24,11 +24,51 @@
             - prepare_inputs(scheduler_output)
             - prepare_attn(input_batch)
             - - self.block_tables.gather_block_tables：根据当前 Batch 的 Request 索引，从全局 Block Tables 中收集对应 Request 的 KV Cache Block 映射，组成 Batch 级 Block Tables，并将 Padding 行清零
-              - self.block_tables.compute_slot_mappings：compute_slot_mappings() 负责计算 Token 对应的 KV Cache 写入位置
-            - model_state.preprocess_state(input_batch)
-            - build_slot_mappings_by_layer(...)
+              - self.block_tables.compute_slot_mappings：compute_slot_mappings() 负责计算 Token 对应的 KV Cache 写入位置：slot_mappings[group_idx, token_idx]
+            - model_state.preprocess_state(input_batch)： 核心是计算token的位置索引，返回一个tensor
+            - build_slot_mappings_by_layer(...)： 每一层的名称：对应slotmap，一个group内的layer 共用一套位置
             - DefaultModelState.prepare_attn(...) 
             - model_state.prepare_inputs(...)
+            - prepare_attn()
+              |
+              +-- 1. 确定 Batch 尺寸
+              |      |
+              |      +-- FULL CUDAGraph
+              |      |     num_reqs = padded requests
+              |      |     num_tokens = padded tokens
+              |      |
+              |      +-- Eager / PIECEWISE
+              |            num_reqs = actual requests
+              |            num_tokens = actual tokens
+              |
+              +-- 2. 准备 Query 起始位置
+              |      |
+              |      +-- query_start_loc_cpu
+              |      +-- query_start_loc_gpu
+              |
+              +-- 3. 确定 Query / Sequence 长度
+              |      |
+              |      +-- max_query_len
+              |      +-- seq_lens_cpu_upper_bound
+              |      +-- max_seq_len
+              |
+              +-- 4. 处理多模态 Prefix LM（条件满足时）
+              |      |
+              |      +-- compute_mm_prefix_ranges()
+              |
+              +-- 5. 构建 Attention Metadata
+              |      |
+              |      +-- build_attn_metadata()
+              |             |
+              |             +-- Request 信息
+              |             +-- Token 信息
+              |             +-- Block Tables
+              |             +-- Slot Mappings
+              |             +-- Attention Groups
+              |             +-- Position 信息
+              |             +-- 多模态信息
+              |
+              +-- 6. 返回 attn_metadata
             - set_forward_context(...)
             - kv_connector.pre_forward(...)
             - self.model(**model_inputs)/self.cudagraph_manager.run_fullgraph
@@ -53,7 +93,8 @@ has_prefill	Batch 是否包含 Prefill Request
 
 ## TODO
 - StagedWriteTensor
-- BlockTables
+- BlockTables Done
+- cudagraph_utils
 
 ## Input batch
 ## **InputBatch 关键字段**
