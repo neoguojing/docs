@@ -24,7 +24,7 @@
             - prepare_inputs(scheduler_output)
             - prepare_attn(input_batch)
             - - self.block_tables.gather_block_tables：根据当前 Batch 的 Request 索引，从全局 Block Tables 中收集对应 Request 的 KV Cache Block 映射，组成 Batch 级 Block Tables，并将 Padding 行清零
-              - self.block_tables.compute_slot_mappings
+              - self.block_tables.compute_slot_mappings：compute_slot_mappings() 负责计算 Token 对应的 KV Cache 写入位置
             - model_state.preprocess_state(input_batch)
             - build_slot_mappings_by_layer(...)
             - DefaultModelState.prepare_attn(...) 
