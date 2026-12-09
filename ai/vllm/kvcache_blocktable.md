@@ -356,3 +356,121 @@ block_sizes / kernel_block_sizes
 ```
 
 `BlockTables` 本质上是 **KV Cache 地址映射表及其 GPU 访问元数据的管理类**。
+
+## **gather_block_tables 输入输出示例**
+
+假设：
+
+- 全局有 3 个 Request：A、B、C。
+- 当前 Batch 调度顺序：B、A。
+- `num_reqs = 2`，Padding 后 `num_reqs_padded = 4`。
+- 只有 1 个 KV Cache Group。
+- 每个 Request 最多容纳 4 个 Block。
+
+### **1. 输入数据**
+
+**全局 Block Tables（源数据）**
+
+```
+src_block_table_ptrs
+        |
+        v
+┌─────────────────────────────┐
+│       KV Group 0            │
+├──────────┬──────────────────┤
+│ Request  │ Block IDs        │
+├──────────┼──────────────────┤
+│ A (0)    │ 10  11  12   0   │
+│ B (1)    │ 20  21   0   0   │
+│ C (2)    │ 30  31  32  33   │
+└──────────┴──────────────────┘
+
+num_blocks = [3, 2, 4]
+block_table_strides = [4]
+```
+
+**Batch 索引映射**
+
+```
+idx_mapping = [1, 0]
+
+Batch 0 ─────> 全局 Request 1 (B)
+Batch 1 ─────> 全局 Request 0 (A)
+
+num_reqs        = 2
+num_reqs_padded = 4
+```
+
+### **2. Kernel 数据收集过程**
+
+```
+                 idx_mapping
+                 [1, 0]
+                    |
+          +---------+---------+
+          |                   |
+       Batch 0             Batch 1
+       req_idx=1           req_idx=0
+          |                   |
+          v                   v
+     源数据 B             源数据 A
+     [20,21]             [10,11,12]
+          |                   |
+          v                   v
+     复制 2 个 Block      复制 3 个 Block
+          |                   |
+          +---------+---------+
+                    |
+                    v
+             输出 Block Table
+```
+
+### **3. 输出数据**
+
+```
+dst_block_table_ptrs
+        |
+        v
+┌─────────────────────────────┐
+│       KV Group 0            │
+├──────────┬──────────────────┤
+│ Batch    │ Block IDs        │
+├──────────┼──────────────────┤
+│ 0 (B)    │ 20  21   0   0   │
+│ 1 (A)    │ 10  11  12   0   │
+│ 2       │  0   0   0   0   │  <- Padding 清零
+│ 3       │  0   0   0   0   │  <- Padding 清零
+└──────────┴──────────────────┘
+```
+
+### **4. 输入输出对应关系**
+
+| 输入字段                  | 示例                   | 用途                             |
+| --------------------- | -------------------- | ------------------------------ |
+| `idx_mapping`         | `[1, 0]`             | 确定 Batch Request 对应的全局 Request |
+| `block_table_ptrs`    | A、B、C 的 Block Tables | 源数据地址                          |
+| `num_blocks.gpu`      | `[3, 2, 4]`          | 确定每个 Request 实际使用的 Block 数     |
+| `block_table_strides` | `[4]`                | 每个 Request 的 Block Table 行跨度   |
+| `num_reqs`            | `2`                  | 实际 Request 数量                  |
+| `num_reqs_padded`     | `4`                  | 输出 Request 行数                  |
+| `out_ptrs`            | 输出 Block Table 地址    | 写入 Batch Block Tables          |
+
+**最终结果：**
+
+```
+全局 Block Tables（Request 索引）
+             |
+             | idx_mapping = [1, 0]
+             v
+       gather_block_tables
+             |
+             | 按 num_blocks 复制有效 Block ID
+             | Padding 行清零
+             v
+Batch Block Tables（Batch 索引）
+             |
+             v
+Attention 根据 Block ID 定位 KV Cache
+```
+
+注意：这里的 Block ID 是 KV Cache 的逻辑 Block 映射编号，不是 KV Tensor 中直接的物理内存地址。
