@@ -294,6 +294,81 @@ GPUModelRunner.initialize_kv_cache()
                  ▼
             KV Connector
 
+init_attn_backend()
+│
+├── 准备阶段：KV Sharing / Fast Prefill
+│   │
+│   ├── get_shared_kv_cache_layers()
+│   │   └── 获取共享 KV Cache 的 Attention 层
+│   │
+│   ├── add_kv_sharing_layers_to_kv_cache_groups()
+│   │   └── 将共享层加入目标 KV Cache Group
+│   │
+│   └── get_kv_sharing_fast_prefill_eligible_layers()
+│       └── 获取支持 Fast Prefill 的层
+│
+├── Phase 1：发现 Attention Groups
+│   │
+│   └── 遍历 kv_cache_groups
+│       │
+│       ├── 获取 layer_names
+│       ├── 检查 has_layer_views
+│       ├── 根据 active_layer_names 过滤
+│       ├── get_layers_from_vllm_config()
+│       │   └── 获取 Attention Layer 实例
+│       │
+│       └── 遍历每个 Attention Layer
+│           │
+│           ├── get_attn_backend()
+│           │   └── 获取 Attention Backend
+│           │
+│           ├── Fast Prefill Eligible?
+│           │   └── create_fast_prefill_custom_backend()
+│           │
+│           ├── 获取 layer_kv_cache_spec
+│           │
+│           ├── 获取 num_heads_q
+│           │
+│           └── 构造分组 Key
+│               └── (backend, kv_cache_spec, num_heads_q)
+│                   │
+│                   ├── 不存在 → 创建 AttentionGroup
+│                   │
+│                   └── 已存在 → 加入现有 Group
+│
+├── Phase 2：确定 Kernel Block Size
+│   │
+│   └── prepare_kernel_block_sizes()
+│       └── 为每个 KV Cache Group
+│           选择所有 Backend 都支持的 Block Size
+│
+├── Phase 3：创建 Metadata Builders
+│   │
+│   └── 遍历 attn_groups
+│       │
+│       ├── group.create_metadata_builders()
+│       │   └── 创建 Metadata Builder
+│       │       └── num_metadata_builders = num_ubatches
+│       │
+│       └── 处理 Attention Backend Workspace
+│           │
+│           ├── 第一个 Builder
+│           │   └── 获取 Workspace Buffer
+│           │
+│           └── 后续 Builder
+│               └── set_workspace_buffer()
+│                   └── 共享 Workspace
+│
+├── 计算 CUDA Graph 支持能力
+│   │
+│   └── get_attn_cg_support()
+│       └── attn_cg_support_info
+│
+└── 返回
+    ├── attn_groups
+    ├── attn_cg_support_info
+    └── kernel_block_sizes
+
 init_kv_cache()
 │
 ├── KVCacheConfig
