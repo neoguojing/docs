@@ -11,6 +11,8 @@ self.cudagraph_manager = ModelCudaGraphManager(
     ubatch_runner=self.ubatch_runner,
 )
 ```
+- /home/neo/workspace/vllm/vllm/v1/worker/gpu_worker.py
+- - Worker.compile_or_warm_up_model
 
 
 ```
