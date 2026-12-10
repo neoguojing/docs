@@ -132,6 +132,124 @@ GPUModelRunner.initialize_kv_cache
 ```
 
 ```
+
+GPUModelRunner.initialize_kv_cache()
+│
+├── 1. 初始化基础配置
+│   │
+│   ├── cp_interleave = cp_kv_cache_interleave_size
+│   ├── deepcopy(kv_cache_config)
+│   ├── self.kv_cache_config = kv_cache_config
+│   │
+│   └── 计算 block_table_max_model_len
+│       └── Encoder-Decoder:
+│           max(decoder_len, encoder_input_tokens, max_source_positions)
+│
+├── 2. 计算 KV Cache Group 元信息
+│   │
+│   └── for kv_cache_group in kv_cache_groups
+│       │
+│       ├── spec.block_size
+│       │   └── block_sizes
+│       │
+│       ├── layer_spec.uses_slot_mapping
+│       │   └── slot_mapping_enabled
+│       │
+│       ├── spec.max_num_blocks_per_req()
+│       │   └── max_num_blocks
+│       │
+│       ├── get_block_table_width()
+│       │   └── 考虑 token_alignment
+│       │
+│       └── max_num_blocks_per_group
+│
+├── 3. 初始化 Attention Backend
+│   │
+│   ├── 获取 Draft / Target Attention Layer Names
+│   │
+│   └── init_attn_backend()
+│       ├── self.attn_groups
+│       ├── attn_cg_support
+│       └── self.kernel_block_sizes
+│   │
+│   ├── model_state.get_additional_cg_support()
+│   ├── attn_cg_support.narrow()
+│   │
+│   └── maybe_create_adaptive_verification_manager()
+│       └── self.adaptive_verification
+│
+├── 4. 初始化 BlockTables
+│   │
+│   └── BlockTables(...)
+│       ├── block_sizes
+│       ├── kernel_block_sizes
+│       ├── max_num_reqs
+│       ├── max_num_batched_tokens
+│       ├── max_num_blocks_per_group
+│       ├── slot_mapping_enabled
+│       └── CP 参数
+│
+├── 5. 初始化其他运行时组件
+│   │
+│   ├── maybe_build_pcp_manager()
+│   │   └── self.pcp_manager
+│   │
+│   ├── maybe_build_ubatch_runner()
+│   │   └── self.ubatch_runner
+│   │
+│   ├── speculator.pcp_manager = self.pcp_manager
+│   │
+│   └── initialize_mamba_ssu_backend()
+│
+├── 6. 初始化 CUDA Graph
+│   │
+│   ├── 判断 piecewise_capture_available
+│   │
+│   ├── adaptive_verification?
+│   │   └── resolve_adaptive_cudagraph_mode()
+│   │
+│   ├── resolve_cudagraph_mode_and_sizes()
+│   │   └── cudagraph_mode
+│   │
+│   ├── ModelCudaGraphManager(...)
+│   │   └── self.cudagraph_manager
+│   │
+│   └── FastPrefillHelper（满足条件时）
+│
+├── 7. 初始化 Speculator Attention
+│   │
+│   ├── check_attention_cp_compatibility()
+│   │
+│   ├── DraftModelSpeculator?
+│   │   └── speculator.set_attn()
+│   │
+│   └── speculator.init_cudagraph_manager()
+│
+├── 8. 分配并初始化 KV Cache
+│   │
+│   └── init_kv_cache()
+│       ├── static_forward_context
+│       ├── kv_cache_config
+│       ├── kernel_block_sizes
+│       ├── kv_cache_allocation_context
+│       └── block_tables
+│       │
+│       └── kv_caches_dict
+│
+├── 9. 保存当前设备的 KV Cache
+│   │
+│   └── self.kv_caches
+│       └── 过滤 cache.device == self.device
+│
+└── 10. 初始化 KV Connector
+    │
+    ├── is_profiling?
+    │   ├── Yes → NO_OP_KV_CONNECTOR
+    │   └── No  → get_kv_connector()
+    │               └── self.kv_connector
+    │
+    └── END
+
 init_kv_cache()
 │
 ├── KVCacheConfig
