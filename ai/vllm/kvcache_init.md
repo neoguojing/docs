@@ -8,6 +8,7 @@
 - /home/neo/workspace/vllm/vllm/v1/kv_cache_interface.py
 - 
 - kv_cache_specs = self.model_executor.get_kv_cache_specs()
+```
 self.collective_rpc("get_kv_cache_spec")
 GPUModelRunner.get_kv_cache_spec
 基于以下配置，获取所有的attenion layer和对象：
@@ -15,25 +16,30 @@ vllm_config.compilation_config.static_forward_context
 'language_model.model.layers.0.self_attn.attn':Attention(head_size=256, num_heads=32, num_kv_heads=16)
 Attention.get_kv_cache_spec 返回SlidingWindowSpec 或者 FullAttentionSpec
 最终返回：格式'language_model.model.layers.0.self_attn.attn'： SlidingWindowSpec(block_size=16, num_kv_heads=16, head_size=256, dtype=torch.float16, head_size_v=256, kv_quant_mode=<KVQuantMode.NONE: 0>, page_size_padded=None, num_head_slots=None, state_content_bytes=None, tokens_per_state=1, sliding_window=1024, extra_retained_tokens=0)
-
-- self.model_executor.get_supported_kv_cache_layouts(),
+```
+- self.model_executor.get_supported_kv_cache_layouts()
+```
 def get_supported_kv_cache_layouts(self) -> list[list[str]]:
         """Layouts each worker's backends support, most preferred first."""
         return self.collective_rpc("get_supported_kv_cache_layouts")
 WorkerBase.get_supported_kv_cache_layouts
 layout = <KVCacheLayout.LBNHC: (0, 1, 3, 2, 4)>
-
+```
 - self.model_executor.set_kv_cache_layout(layout.name)
+```
 WorkerBase.set_kv_cache_layout
 设置config的layout
-
+```
 - available_gpu_memory = self.model_executor.determine_available_memory()
+```
 def determine_available_memory(self) -> list[int]:  # in bytes
         return self.collective_rpc("determine_available_memory")
 Worker.determine_available_memory
 torch.compile + Capturing CUDA graphs
 available_gpu_memory = [6435619021]
 determine_available_memory() 本质上是一个 GPU 显存预算计算器：先测量模型运行时的非 KV Cache 显存开销，再扣除 CUDA Graph 等额外开销，最终得到可用于 KV Cache Block 分配的显存容量。
+```
+
 ```
 # Run multimodal encoder.
                         dummy_encoder_outputs = self.model.embed_multimodal(
@@ -116,12 +122,15 @@ maybe_apply_startup_plan(self)
       返回 reserve_mm_ipc_gpu_memory(int(available_kv_cache_memory_bytes), multimodal_config, _api_process_count)
 ```
 - self.model_executor.initialize_from_config(kv_cache_configs)
+```
 def initialize_from_config(self, kv_cache_configs: list[KVCacheConfig]) -> None:
         """Initialize the KV caches on the underlying workers."""
         self.collective_rpc("initialize_from_config", args=(kv_cache_configs,))
 Worker.initialize_from_config
 GPUModelRunner.initialize_kv_cache
 /home/neo/workspace/vllm/vllm/v1/worker/gpu/attn_utils.py：init_kv_cache
+```
+
 ```
 init_kv_cache()
 │
