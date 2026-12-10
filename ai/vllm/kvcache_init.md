@@ -250,6 +250,50 @@ GPUModelRunner.initialize_kv_cache()
     │
     └── END
 
+                   kv_cache_config
+                         │
+          ┌──────────────┴──────────────┐
+          │                             │
+          ▼                             ▼
+    block_sizes                  init_attn_backend
+          │                             │
+          │                    ┌────────┼─────────┐
+          │                    ▼        ▼         ▼
+          │                attn_groups  cg_support kernel_block_sizes
+          │                    │
+          │                    ▼
+          │             adaptive_verification
+          │
+          └──────────────┬──────────────┘
+                         │
+                         ▼
+                    BlockTables
+                         │
+              ┌──────────┴──────────┐
+              ▼                     ▼
+         PCPManager            UBatchRunner
+              │                     │
+              └──────────┬──────────┘
+                         │
+                         ▼
+                CUDA Graph Manager
+                         │
+                         ▼
+                  Speculator.set_attn
+                         │
+                         ▼
+                    init_kv_cache
+                         │
+                 ┌───────┴────────┐
+                 ▼                ▼
+           kv_caches_dict    KV Cache 实际分配
+                 │
+                 ▼
+            self.kv_caches
+                 │
+                 ▼
+            KV Connector
+
 init_kv_cache()
 │
 ├── KVCacheConfig
