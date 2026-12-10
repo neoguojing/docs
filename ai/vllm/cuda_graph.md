@@ -13,6 +13,8 @@ self.cudagraph_manager = ModelCudaGraphManager(
 ```
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu_worker.py
 - - Worker.compile_or_warm_up_model
+  - Worker.determine_available_memory
+  - - Worker.profile_run
 
 
 ```
