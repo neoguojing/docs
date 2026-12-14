@@ -14,24 +14,127 @@ self.cudagraph_manager = ModelCudaGraphManager(
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu_worker.py： 以下均在kv cache初始化时调用
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/warmup.py: warmup_kernels
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/model_runner.py
-  - Worker.determine_available_memory：
+  - Worker.determine_available_memory： 模型执行过程中，除模型权重和 KV Cache 之外，需要额外占用多少 GPU 显存
   - - GPUModelRunner.profile_run
     - - GPUModelRunner._dummy_run
-      - GPUModelRunner._dummy_sampler_run
+      - GPUModelRunner._dummy_sampler_run： 这个函数负责测量模型前向之后，Logits 和 Sampler 阶段的显存需求
     - GPUModelRunner.profile_cudagraph_memory
     - - GPUModelRunner.capture_model
       - - ModelCudaGraphManager.capture
+```
+profile_run()
+    |
+    |-- 1. 多模态 Profiling（如果支持 MM）
+    |      |
+    |      |-- 创建 MultiModalBudget
+    |      |-- get_dummy_encoder_profile_inputs()
+    |      |-- profile_encoder_cache()
+    |
+    |-- 2. 执行模型 Dummy Forward
+    |      |
+    |      |-- _dummy_run(
+    |      |       max_num_tokens,
+    |      |       skip_attn=True, skip_attn=True 不代表整个模型不执行，只是跳过 Attention 计算；kV Cache 的显存预算尚未确定
+    |      |       is_profile=True
+    |      |   )
+    |
+    |-- 3. 最后一个 PP Rank 执行后处理
+    |      |
+    |      |-- 没有 PoolingRunner
+    |      |       _dummy_sampler_run()
+    |      |
+    |      |-- 有 PoolingRunner
+    |              _dummy_pooler_run()
+    |
+    |-- 4. GPU synchronize
+    |-- 5. 释放 Tensor
+    |-- 6. reset_encoder_cache()
+    |-- 7. gc.collect()
+```
 - - Worker.compile_or_warm_up_model
   - - GPUModelRunner._dummy_run
   - - warmup_kernels
   - - GPUModelRunner.capture_model
-    - GPUModelRunner._dummy_sampler_run
+    - GPUModelRunner._dummy_sampler_run： 这个函数负责测量模型前向之后，Logits 和 Sampler 阶段的显存需求
     - 
 - ModelCudaGraphManager
 - - self.graphs: dict[BatchExecutionDescriptor, torch.cuda.CUDAGraph] = {}
 - - Warmup： 它主要是让 CUDA、PyTorch 和相关 Kernel 提前完成初始化，避免在 Capture 期间出现不允许的操作
   - CUDA Graph 录制的是 GPU 操作及其使用的内存地址
 ```
+
+kernel_warmup() 可以归纳为四类动作：
+1. JIT 编译预热：Triton、注册的 JIT Kernel、CuTeDSL。
+2. 算子预热：GEMM、Router、MLA、Mamba、Attention 等。
+3. 运行环境初始化：KV Zeroing、通信 Workspace、Kernel Workspace。
+4. 性能优化准备：FlashInfer Autotune，覆盖不同 Kernel 配置。
+
+GPU Memory
++--------------------------------+
+| Model Weights                  |
++--------------------------------+
+| KV Cache                       |
++--------------------------------+
+| Activations                    |
++--------------------------------+
+| Workspace                      |
+|                                |
+|  GEMM 临时缓冲区                |
+|  Attention 临时缓冲区           |
+|  Reduce 临时缓冲区              |
++--------------------------------+
+
+Workspace	用途
+GEMM Workspace	矩阵乘法的临时计算空间
+Attention Workspace	Attention Kernel 的辅助计算空间
+AllReduce Workspace	GPU 通信和数据交换
+FlashInfer Workspace	FlashInfer 算子执行所需的临时缓冲区
+DeepGEMM Workspace	DeepGEMM 执行所需的临时资源
+
+主要有三个原因：
+1. 提前分配显存：避免正式请求到来时才申请大块临时内存。
+2. 初始化内部资源：部分算子第一次执行时会初始化内部 Buffer 或辅助结构。
+3. 提前发现配置问题：例如 Workspace 大小不足、设备不支持等。
+
+compile_or_warm_up_model()
+          |
+          |-- 计算 compile/warmup sizes
+          |
+          |-- _dummy_run(size)
+          |     |
+          |     +-- 模型编译、执行预热
+          |
+          |-- kernel_warmup() 在 CUDA Graph Capture 之前，对模型可能使用的 GPU Kernel、Triton JIT Kernel、Attention Backend 和通信算子进行预热、编译、Autotune 及 Workspace 初始化
+          |
+          |-- V2 warmup_kernels()
+          |
+          |-- capture_model()
+          |     |
+          |     +-- CUDA Graph Capture
+          |     +-- 得到 cuda_graph_memory_bytes
+          |
+          |-- 计算 KV Cache 显存建议
+          |
+          |-- V1 Sampler Buffer 预分配
+          |
+          |-- Inductor / JIT 初始化
+          |
+          +-- GC / GPU Sync / Torch Runtime 收尾
+
+_dummy_run()
+    |
+    |-- 构造 SchedulerOutput： 用最大的token数量构建请求
+    |
+    |-- execute_model()
+            |
+            |-- finish_requests()
+            |-- free_states()
+            |-- add_requests()
+            |-- update_requests()
+            |-- prepare input / metadata
+            |-- Model Forward
+            |-- 保存 ExecuteModelState
+
 CUDA Graph 主要记录的是：
 1. 节点（Node）：需要执行什么 GPU 操作。
 2. 边（Edge）：操作之间有什么依赖关系。
