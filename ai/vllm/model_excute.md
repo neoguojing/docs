@@ -74,6 +74,14 @@
             - self.model(**model_inputs)/self.cudagraph_manager.run_fullgraph
             - - CudaGraphManager.run_fullgraph
               - - self.graphs[desc].replay()
+            - - 或是eager模式： model_output = self.model(**model_inputs)
+              - - Gemma4ForConditionalGeneration.forward
+                - - Gemma4Model.forward
+                  - Gemma4DecoderLayer.forward
+                  - - Gemma4Attention.forward
+                    - - Attention.forward(q, k, v)
+                      - - TritonAttentionImpl.do_kv_cache_update
+                        - TritonAttentionImpl.forward
             - kv_connector.finish_forward()
             - 保存 ExecuteModelState
 ```
@@ -94,7 +102,7 @@ has_prefill	Batch 是否包含 Prefill Request
 ## TODO
 - StagedWriteTensor
 - BlockTables Done
-- cudagraph_utils
+- cudagraph_utils Done
 
 ## Input batch
 ## **InputBatch 关键字段**
@@ -292,4 +300,102 @@ GPUModelRunner.execute_model：
           |               |
           v               v
       Postprocess     PP Send
+```
+```
+Gemma4Model.forward()
+│
+├── 1. Fast Prefill 分支
+│   ├── fast_prefill_forward()
+│   ├── norm()
+│   └── return hidden_states
+│
+└── 2. Normal Forward 分支
+    │
+    ├── 3. 初始化 Hidden States
+    │   │
+    │   ├── PP First Rank
+    │   │   ├── inputs_embeds != None
+    │   │   │   ├── hidden_states = inputs_embeds
+    │   │   │   └── project_per_layer_inputs()
+    │   │   │
+    │   │   └── inputs_embeds == None
+    │   │       ├── embed_input_ids()
+    │   │       ├── get_per_layer_inputs()
+    │   │       └── project_per_layer_inputs()
+    │   │
+    │   └── PP Non-First Rank
+    │       └── 从 intermediate_tensors 获取数据
+    │
+    ├── 4. Transformer Layers
+    │   └── for layer in self.layers
+    │       ├── 提取当前 Layer 对应的 PLE
+    │       ├── layer.forward()
+    │       └── 收集 aux_hidden_states
+    │
+    ├── 5. PP 非最后一个 Rank
+    │   └── 返回 IntermediateTensors
+    │
+    └── 6. PP 最后一个 Rank
+        ├── Final Norm
+        ├── 判断是否返回 aux_hidden_states
+        └── return hidden_states
+
+                    hidden_states
+                          │
+                          ▼
+                  is_kv_shared_layer?
+                     /         \
+                   Yes          No
+                    │            │
+                    ▼            ▼
+                 q_proj       qkv_proj
+                    │            │
+                    ▼            ▼
+                  Q计算       Q / K / V
+                    │            │
+                    ▼            ▼
+                 q_norm       q_norm
+                    │         k_norm
+                    │         v_norm
+                    │            │
+                    ▼            ▼
+                rotary_emb    rotary_emb
+                 (Q, None)     (Q, K)
+                    │            │
+                    ▼            ▼
+              attn(Q,None,None) attn(Q,K,V)
+                    │            │
+                    └─────┬──────┘
+                          │
+                          ▼
+                       o_proj
+                          │
+                          ▼
+                        output
+
+Gemma4Attention.forward()
+        │
+        ├── qkv_proj / q_proj
+        ├── QKV Norm
+        ├── RoPE
+        │
+        ▼
+self.attn(q, k, v)
+        │
+        ▼
+Attention.forward()
+        │
+        ├── Query Quantization（可选）
+        ├── Output Tensor 分配
+        ├── Q/K/V Shape 变换
+        ├── KV Cache Update（有条件）: TritonAttentionImpl.do_kv_cache_update
+        │
+        ▼
+unified_attention_with_output: TritonAttentionImpl.forward
+        │
+        ▼
+Attention Backend / Kernel
+        │
+        ▼
+Attention Output
 ```
