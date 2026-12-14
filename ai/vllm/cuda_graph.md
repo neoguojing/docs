@@ -16,6 +16,8 @@ self.cudagraph_manager = ModelCudaGraphManager(
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/model_runner.py
   - Worker.determine_available_memory：
   - - GPUModelRunner.profile_run
+    - - GPUModelRunner._dummy_run
+      - GPUModelRunner._dummy_sampler_run
     - GPUModelRunner.profile_cudagraph_memory
     - - GPUModelRunner.capture_model
       - - ModelCudaGraphManager.capture
