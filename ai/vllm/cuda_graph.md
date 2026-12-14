@@ -106,7 +106,7 @@ compile_or_warm_up_model()
           |
           |-- kernel_warmup() 在 CUDA Graph Capture 之前，对模型可能使用的 GPU Kernel、Triton JIT Kernel、Attention Backend 和通信算子进行预热、编译、Autotune 及 Workspace 初始化
           |
-          |-- V2 warmup_kernels()
+          |-- V2 warmup_kernels()：构造 SchedulerOutput，走真实 Model Runner 执行入口
           |
           |-- capture_model()
           |     |
