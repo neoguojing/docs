@@ -1,6 +1,8 @@
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/model_states/default.py
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/cudagraph_utils.py
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/block_table.py
+- /home/neo/workspace/vllm/vllm/v1/attention/ops/triton_unified_attention.py
+- /home/neo/workspace/vllm/vllm/v1/attention/ops/triton_reshape_and_cache_flash.py
 - 
 - EngineCoreProc.run_busy_loop
 - - EngineCoreProc._process_engine_step
@@ -81,7 +83,9 @@
                   - - Gemma4Attention.forward
                     - - Attention.forward(q, k, v)
                       - - TritonAttentionImpl.do_kv_cache_update
+                        - - triton_reshape_and_cache_flash
                         - TritonAttentionImpl.forward
+                        - - unified_attention
             - kv_connector.finish_forward()
             - 保存 ExecuteModelState
 ```
@@ -398,4 +402,67 @@ Attention Backend / Kernel
         │
         ▼
 Attention Output
+```
+
+```
+TritonAttentionImpl.forward()
+          │
+          ▼
+  output_block_scale 检查
+          │
+          ▼
+   attn_metadata is None?
+       │          │
+      Yes         No
+       │          │
+       ▼          ▼
+  output.fill_(0)  use_cascade 检查
+                      │
+                      ▼
+               num_actual_tokens
+                      │
+                      ▼
+                 Attention Type
+                 /           \
+             Encoder        Decoder
+                │              │
+                ▼              ▼
+        _forward_encoder   KV Cache 处理
+                               │
+                    ┌──────────┴──────────┐
+                    │                     │
+               Per-token-head         普通量化/
+               Quantization           非量化路径
+                    │                     │
+                    └──────────┬──────────┘
+                               │
+                               ▼
+                       拆分 K/V Cache
+                               │
+                               ▼
+                       提取 Attention Metadata
+                               │
+                               ▼
+                       unified_attention()
+                               │
+                               ▼
+                            output
+
+do_kv_cache_update()
+    |
+    +-- Encoder / Encoder-only
+    |      不使用 KV Cache，直接返回
+    |
+    +-- Per-Token-Head Quant
+    |      |
+    |      +-- 获取 K/V Cache
+    |      +-- 获取 K/V Scale Cache
+    |      +-- triton_reshape_and_cache_flash_per_token_head_quant()
+    |
+    +-- 普通 KV Cache
+           |
+           +-- transpose KV Cache
+           +-- split K/V Cache
+           +-- 必要时转换为 FP8 视图
+           +-- triton_reshape_and_cache_flash()
 ```
