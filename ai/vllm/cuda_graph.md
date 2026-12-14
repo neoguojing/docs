@@ -12,6 +12,7 @@ self.cudagraph_manager = ModelCudaGraphManager(
 )
 ```
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu_worker.py： 以下均在kv cache初始化时调用
+- /home/neo/workspace/vllm/vllm/v1/worker/gpu/warmup.py: warmup_kernels
 - /home/neo/workspace/vllm/vllm/v1/worker/gpu/model_runner.py
   - Worker.determine_available_memory：
   - - GPUModelRunner.profile_run
@@ -20,6 +21,8 @@ self.cudagraph_manager = ModelCudaGraphManager(
       - - ModelCudaGraphManager.capture
 - - Worker.compile_or_warm_up_model
   - - GPUModelRunner._dummy_run
+  - - warmup_kernels
+  - - GPUModelRunner.capture_model
     - GPUModelRunner._dummy_sampler_run
     - 
 - ModelCudaGraphManager
