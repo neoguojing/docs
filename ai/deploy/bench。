@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# AMD Ryzen AI Max+ PRO 395 - Agent workload benchmark
+# Requirements: bash, curl, jq, awk, date
+# Usage: chmod +x benchmark.sh && ./benchmark.sh
+
+set -uo pipefail
+
+BASE_URL="${BASE_URL:-http://127.0.0.1:8000/v1}"
+API_KEY="${API_KEY:-EMPTY}"
+MODEL="${MODEL:-qwen}"
+CONTEXTS="${CONTEXTS:-8192,16384,32768}"
+CONCURRENCY="${CONCURRENCY:-1,2,4,8}"
+ROUNDS="${ROUNDS:-5}"
+MAX_TOOL_ROUNDS="${MAX_TOOL_ROUNDS:-3}"
+MAX_TOKENS="${MAX_TOKENS:-512}"
+TIMEOUT="${TIMEOUT:-600}"
+RETRIES="${RETRIES:-1}"
+WARMUP="${WARMUP:-1}"
+CHARS_PER_TOKEN="${CHARS_PER_TOKEN:-4}"
+RESULT_DIR="${RESULT_DIR:-results}"
+
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+RUN_DIR="${RESULT_DIR}/${TIMESTAMP}"
+mkdir -p "$RUN_DIR"
+SUMMARY_FILE="${RUN_DIR}/summary.json"
+REQUEST_FILE="${RUN_DIR}/requests.jsonl"
+LOG_FILE="${RUN_DIR}/benchmark.log"
+API_URL="${BASE_URL%/}/chat/completions"
+MODEL_URL="${BASE_URL%/}/models"
+
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG_FILE"; }
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1" >&2; exit 1; }
+}
+for cmd in curl jq awk date; do require_command "$cmd"; done
+
+TOOLS='[
+  {"type":"function","function":{"name":"search_knowledge","description":"Search internal enterprise knowledge.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+  {"type":"function","function":{"name":"lookup_profile","description":"Look up a user profile.","parameters":{"type":"object","properties":{"user_id":{"type":"string"}},"required":["user_id"]}}}
+]'
+
+api_request() {
+  local payload="$1" output_file="$2" attempt=0 status
+  while (( attempt <= RETRIES )); do
+    status="$(curl -sS --max-time "$TIMEOUT" -o "$output_file" -w '%{http_code}' \
+      "$API_URL" -H 'Content-Type: application/json' \
+      -H "Authorization: Bearer ${API_KEY}" -d "$payload" 2>/dev/null)" || status="000"
+    if [[ "$status" == "200" ]] && jq -e '.choices[0].message' "$output_file" >/dev/null 2>&1; then
+      return 0
+    fi
+    attempt=$((attempt + 1)); sleep 1
+  done
+  return 1
+}
+
+check_api() {
+  log "Checking API: $MODEL_URL"
+  local response status
+  response="$(mktemp)"
+  status="$(curl -sS --max-time 15 -o "$response" -w '%{http_code}' "$MODEL_URL" \
+    -H "Authorization: Bearer ${API_KEY}" 2>/dev/null)" || status="000"
+  if [[ "$status" != "200" ]]; then
+    log "ERROR: API unavailable, HTTP $status"; cat "$response"; rm -f "$response"; exit 1
+  fi
+  if ! jq -e --arg model "$MODEL" '.data[] | select(.id == $model)' "$response" >/dev/null; then
+    log "WARNING: MODEL '$MODEL' not found. Available models:"
+    jq -r '.data[].id' "$response" | tee -a "$LOG_FILE"
+  fi
+  rm -f "$response"
+}
+
+make_context() {
+  local target_tokens="$1" target_chars=$((target_tokens * CHARS_PER_TOKEN))
+  local seed='The enterprise agent is analyzing a large knowledge base. This information is historical context. The agent should use it when answering future questions. '
+  local seed_len=${#seed} repetitions=$(((target_chars + seed_len - 1) / seed_len))
+  for ((i=0; i<repetitions; i++)); do printf '%s' "$seed"; done | head -c "$target_chars"
+}
+
+execute_tool() {
+  local name="$1" arguments="$2"
+  case "$name" in
+    search_knowledge)
+      local query; query="$(jq -r '.query // "unknown"' <<< "$arguments")"
+      jq -n --arg query "$query" '{tool:"search_knowledge",query:$query,results:[{id:"DOC-001",title:"Agent Architecture",content:"Supervisor agent, domain subagents and independent memory."},{id:"DOC-002",title:"Inference Platform",content:"OpenAI compatible inference API."}]}' ;;
+    lookup_profile)
+      local user_id; user_id="$(jq -r '.user_id // "unknown"' <<< "$arguments")"
+      jq -n --arg user_id "$user_id" '{tool:"lookup_profile",user_id:$user_id,profile:{role:"AI Engineer",department:"Engineering",status:"active"}}' ;;
+    *) jq -n --arg name "$name" '{error:"Unknown tool",name:$name}' ;;
+  esac
+}
+
+record_request() {
+  jq -nc --arg agent_id "$1" --argjson context "$2" --argjson turn "$3" \
+    --argjson tool_round "$4" --argjson latency "$5" --argjson prompt_tokens "$6" \
+    --argjson completion_tokens "$7" --arg error "$8" \
+    '{agent_id:$agent_id,context_target:$context,turn:$turn,tool_round:$tool_round,latency_seconds:$latency,prompt_tokens:$prompt_tokens,completion_tokens:$completion_tokens,error:(if $error=="" then null else $error end)}' >> "$REQUEST_FILE"
+}
+
+run_agent() {
+  local agent_id="$1" context_tokens="$2" agent_rounds="$3"
+  local messages_file response_file payload_file tool_result_file
+  messages_file="$(mktemp)"; response_file="$(mktemp)"; payload_file="$(mktemp)"; tool_result_file="$(mktemp)"
+  local completed=0 tool_calls=0 request_errors=0
+  local system_context; system_context="$(make_context "$context_tokens")"
+  jq -n --arg system "You are an AI agent. Use tools when useful. Continue using the complete conversation history. $system_context" '[{role:"system",content:$system}]' > "$messages_file"
+
+  for ((turn=1; turn<=agent_rounds; turn++)); do
+    local user_message
+    if (( turn == 1 )); then
+      user_message='Analyze the enterprise agent architecture. Use search_knowledge and lookup_profile before your conclusion. User ID: USER-001.'
+    else
+      user_message="Continue the previous analysis. This is round ${turn}. Use conversation history and provide additional findings."
+    fi
+    jq --arg content "$user_message" '. += [{role:"user",content:$content}]' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
+    local turn_failed=0
+
+    for ((tool_round=0; tool_round<=MAX_TOOL_ROUNDS; tool_round++)); do
+      jq -n --arg model "$MODEL" --argjson messages "$(cat "$messages_file")" \
+        --argjson tools "$TOOLS" --argjson max_tokens "$MAX_TOKENS" \
+        '{model:$model,messages:$messages,tools:$tools,tool_choice:"auto",temperature:0.2,max_tokens:$max_tokens,stream:false}' > "$payload_file"
+      local start_ns end_ns latency
+      start_ns="$(date +%s%N)"
+      if ! api_request "$(cat "$payload_file")" "$response_file"; then
+        end_ns="$(date +%s%N)"
+        latency="$(awk -v a="$start_ns" -v b="$end_ns" 'BEGIN{printf "%.6f",(b-a)/1000000000}')"
+        record_request "$agent_id" "$context_tokens" "$turn" "$tool_round" "$latency" 0 0 'API request failed'
+        request_errors=$((request_errors+1)); turn_failed=1; break
+      fi
+      end_ns="$(date +%s%N)"
+      latency="$(awk -v a="$start_ns" -v b="$end_ns" 'BEGIN{printf "%.6f",(b-a)/1000000000}')"
+      local prompt_tokens completion_tokens
+      prompt_tokens="$(jq -r '.usage.prompt_tokens // 0' "$response_file")"
+      completion_tokens="$(jq -r '.usage.completion_tokens // 0' "$response_file")"
+      record_request "$agent_id" "$context_tokens" "$turn" "$tool_round" "$latency" "$prompt_tokens" "$completion_tokens" ''
+      local assistant_message; assistant_message="$(jq -c '.choices[0].message' "$response_file")"
+      jq --argjson message "$assistant_message" '. += [$message]' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
+      local call_count; call_count="$(jq '.choices[0].message.tool_calls // [] | length' "$response_file")"
+      if (( call_count == 0 )); then break; fi
+      if (( tool_round >= MAX_TOOL_ROUNDS )); then log "WARNING: ${agent_id} reached MAX_TOOL_ROUNDS"; break; fi
+
+      for ((i=0; i<call_count; i++)); do
+        local call call_id tool_name arguments tool_result
+        call="$(jq -c ".choices[0].message.tool_calls[$i]" "$response_file")"
+        call_id="$(jq -r '.id' <<< "$call")"
+        tool_name="$(jq -r '.function.name' <<< "$call")"
+        arguments="$(jq -r '.function.arguments // "{}"' <<< "$call")"
+        if ! jq -e . >/dev/null 2>&1 <<< "$arguments"; then arguments='{}'; fi
+        tool_result="$(execute_tool "$tool_name" "$arguments")"
+        jq -n --arg id "$call_id" --arg name "$tool_name" --arg content "$tool_result" \
+          '{role:"tool",tool_call_id:$id,name:$name,content:$content}' > "$tool_result_file"
+        jq --slurpfile tool "$tool_result_file" '. += $tool' "$messages_file" > "${messages_file}.tmp" && mv "${messages_file}.tmp" "$messages_file"
+        tool_calls=$((tool_calls+1))
+      done
+    done
+    if (( turn_failed == 0 )); then completed=$((completed+1)); else break; fi
+  done
+
+  jq -nc --arg agent_id "$agent_id" --argjson context "$context_tokens" \
+    --argjson rounds "$agent_rounds" --argjson completed "$completed" \
+    --argjson tools "$tool_calls" --argjson errors "$request_errors" \
+    '{agent_id:$agent_id,context_target:$context,rounds_requested:$rounds,rounds_completed:$completed,tool_calls:$tools,request_errors:$errors}' \
+    >> "${RUN_DIR}/agents.jsonl"
+  rm -f "$messages_file" "$response_file" "$payload_file" "$tool_result_file"
+}
+
+run_scenario() {
+  local context="$1" concurrency="$2"
+  log "Starting scenario: context=${context}, concurrency=${concurrency}"
+  : > "${RUN_DIR}/agents.jsonl"
+  local start end wall_time
+  start="$(date +%s)"
+  local pids=()
+  for ((i=1; i<=concurrency; i++)); do run_agent "agent-${i}" "$context" "$ROUNDS" & pids+=("$!"); done
+  for pid in "${pids[@]}"; do wait "$pid" || true; done
+  end="$(date +%s)"; wall_time=$((end-start)); ((wall_time<1)) && wall_time=1
+
+  local requests errors prompt_tokens completion_tokens tool_calls agents_completed output_tps agent_tps
+  requests="$(wc -l < "$REQUEST_FILE")"
+  errors="$(jq -s '[.[]|select(.error!=null)]|length' "$REQUEST_FILE")"
+  prompt_tokens="$(jq -s '[.[].prompt_tokens]|add // 0' "$REQUEST_FILE")"
+  completion_tokens="$(jq -s '[.[].completion_tokens]|add // 0' "$REQUEST_FILE")"
+  tool_calls="$(jq -s '[.[].tool_calls]|add // 0' "${RUN_DIR}/agents.jsonl")"
+  agents_completed="$(jq -s '[.[]|select(.rounds_completed==.rounds_requested and .request_errors==0)]|length' "${RUN_DIR}/agents.jsonl")"
+  output_tps="$(awk -v t="$completion_tokens" -v s="$wall_time" 'BEGIN{printf "%.3f",t/s}')"
+  agent_tps="$(awk -v a="$agents_completed" -v s="$wall_time" 'BEGIN{printf "%.3f",a/s}')"
+
+  local latencies_file p50 p95
+  latencies_file="$(mktemp)"
+  jq -r 'select(.error==null)|.latency_seconds' "$REQUEST_FILE" | sort -n > "$latencies_file"
+  p50="$(awk '{a[NR]=$1} END{if(NR==0){print 0;exit} i=int((NR-1)*0.50)+1; print a[i]}' "$latencies_file")"
+  p95="$(awk '{a[NR]=$1} END{if(NR==0){print 0;exit} i=int((NR-1)*0.95)+1; print a[i]}' "$latencies_file")"
+  rm -f "$latencies_file"
+
+  jq -nc --argjson context "$context" --argjson concurrency "$concurrency" \
+    --argjson wall_time "$wall_time" --argjson requests "$requests" --argjson errors "$errors" \
+    --argjson agents_completed "$agents_completed" --argjson tool_calls "$tool_calls" \
+    --argjson prompt_tokens "$prompt_tokens" --argjson completion_tokens "$completion_tokens" \
+    --arg output_tps "$output_tps" --arg agent_tps "$agent_tps" --arg p50 "$p50" --arg p95 "$p95" \
+    '{context_target:$context,concurrency:$concurrency,wall_time_seconds:$wall_time,requests:$requests,errors:$errors,agents_completed:$agents_completed,tool_calls:$tool_calls,prompt_tokens:$prompt_tokens,completion_tokens:$completion_tokens,output_tokens_per_second:($output_tps|tonumber),agent_throughput_per_second:($agent_tps|tonumber),request_latency_p50:($p50|tonumber),request_latency_p95:($p95|tonumber)}' \
+    >> "${RUN_DIR}/summary.jsonl"
+  log "Completed context=${context}, concurrency=${concurrency}: requests=${requests}, errors=${errors}, prompt_tokens=${prompt_tokens}, completion_tokens=${completion_tokens}, output_TPS=${output_tps}, P50=${p50}, P95=${p95}"
+}
+
+main() {
+  log 'Starting Agent Benchmark'
+  log "API=${API_URL} MODEL=${MODEL} CONTEXTS=${CONTEXTS} CONCURRENCY=${CONCURRENCY} ROUNDS=${ROUNDS}"
+  check_api
+  if (( WARMUP > 0 )); then
+    log 'Running warmup'
+    local warmup_payload warmup_response
+    warmup_payload="$(jq -nc --arg model "$MODEL" '{model:$model,messages:[{role:"user",content:"Reply with OK"}],max_tokens:8,stream:false}')"
+    warmup_response="$(mktemp)"
+    api_request "$warmup_payload" "$warmup_response" && log 'Warmup completed' || log 'WARNING: warmup failed'
+    rm -f "$warmup_response"
+  fi
+  : > "$REQUEST_FILE"
+  : > "${RUN_DIR}/summary.jsonl"
+  IFS=',' read -ra context_list <<< "$CONTEXTS"
+  IFS=',' read -ra concurrency_list <<< "$CONCURRENCY"
+  for context in "${context_list[@]}"; do
+    context="${context//[[:space:]]/}"
+    for concurrency in "${concurrency_list[@]}"; do
+      concurrency="${concurrency//[[:space:]]/}"
+      [[ "$context" =~ ^[0-9]+$ && "$concurrency" =~ ^[0-9]+$ ]] || { log 'ERROR: invalid test parameter'; exit 1; }
+      ((context>0 && concurrency>0)) || { log 'ERROR: parameters must be positive'; exit 1; }
+      run_scenario "$context" "$concurrency"
+    done
+  done
+  jq -s --arg model "$MODEL" --arg base_url "$BASE_URL" --arg timestamp "$TIMESTAMP" \
+    --argjson rounds "$ROUNDS" --argjson max_tokens "$MAX_TOKENS" \
+    '{model:$model,base_url:$base_url,timestamp:$timestamp,rounds:$rounds,max_tokens:$max_tokens,results:.}' \
+    "${RUN_DIR}/summary.jsonl" > "$SUMMARY_FILE"
+  log "Benchmark completed. Summary=${SUMMARY_FILE} Requests=${REQUEST_FILE}"
+  cat "$SUMMARY_FILE"
+}
+
+main "$@"
