@@ -1,5 +1,5 @@
 # AMD Ryzen AI Max+ 395 部署 vLLM（ROCm）
-
+- vllm/vllm-openai-rocm:v0.36.0
 ## 1. 环境说明
 
 vLLM 是一个面向大语言模型的高性能推理和服务框架，支持通过 ROCm 在 AMD GPU/APU 上运行。
