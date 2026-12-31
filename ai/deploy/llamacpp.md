@@ -1,1 +1,4 @@
-
+- Vulkan : 跨GPU API平台驱动
+- RADV : Vulkan 驱动
+- ROCm 是 AMD 的 GPU 通用计算软件平台
+- HIP： 是 AMD 提供的 GPU 编程接口和 Runtime 它的设计目标之一是让 CUDA 程序能够比较容易地迁移到 AMD GPU
